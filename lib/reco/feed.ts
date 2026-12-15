@@ -12,14 +12,19 @@
  *   explore  random recent papers outside the reader's topics
  *   semantic papers in the semantic clusters around the reader's taste and
  *            around each loved paper, whatever words they use
+ *   breadth  a sample of this week's papers from every field the reader follows
+ *
+ * While the model is young, each batch is composed breadth-first (see
+ * `quotas`): every field the reader chose gets a fair share, so one early
+ * signal can't tilt the whole feed. Shares relax as evidence accumulates.
  */
 import { query, toNum } from '../db';
 import type { SessionUser } from '../auth';
 import { getCards, type PaperCard } from '../papers';
-import { topicLabel, topicsOfField } from '../taxonomy';
+import { FIELD_BY_ID, topicLabel, topicsOfField } from '../taxonomy';
 import { cosine, surfaceLabels } from '../text';
 import { buildContext, dotW, featurize, loadPaperFeats, type Context, type Detail, type PaperFeat } from './features';
-import { gaussian, loadGlobal, loadModel, sampleBeta, topicPrior, weights, type UserModel } from './model';
+import { clamp, gaussian, loadGlobal, loadModel, sampleBeta, topicPrior, weights, type UserModel } from './model';
 import { topicField } from '../taxonomy';
 import { texToPlain } from '../tex';
 import { dotVec } from './lsa';
@@ -65,6 +70,7 @@ async function semanticClusters(ctx: Context): Promise<number[]> {
 async function candidates(userId: number, m: UserModel, ctx: Context, exclude: number[]) {
   const topics = topTopics(m, 8);
   const clusters = await semanticClusters(ctx);
+  const byField = Object.fromEntries(m.fields.map((f) => [f, topicsOfField(f).map((t) => t.id)]));
   const fieldTopics = [...new Set([...m.fields.flatMap((f) => topicsOfField(f).map((t) => t.id)), ...topics])];
   const terms = topTerms(m, ctx);
   const common = `NOT EXISTS (SELECT 1 FROM impressions i WHERE i.user_id = $1 AND i.paper_id = p.id)
@@ -90,10 +96,17 @@ async function candidates(userId: number, m: UserModel, ctx: Context, exclude: n
         WHERE cardinality($7::int[]) > 0 AND p.sem_keys && $7::int[] AND p.published_at > now() - interval '120 days' AND ${common}
         ORDER BY p.published_at DESC LIMIT 240)
      UNION ALL
+     (SELECT b.id, 'breadth' FROM jsonb_each($8::jsonb) AS f(field, topics)
+        CROSS JOIN LATERAL (
+          SELECT p.id FROM papers p
+           WHERE p.topics && ARRAY(SELECT jsonb_array_elements_text(f.topics))
+             AND p.published_at > now() - interval '21 days' AND ${common}
+           ORDER BY p.published_at > now() - interval '7 days' DESC, random() LIMIT 40) b)
+     UNION ALL
      (SELECT p.id, 'explore' FROM papers p
         WHERE NOT (p.topics && $3::text[]) AND p.published_at > now() - interval '21 days' AND ${common}
         ORDER BY random() LIMIT 45)`,
-    [userId, exclude, topics, terms, fieldTopics, m.muteTopics, clusters],
+    [userId, exclude, topics, terms, fieldTopics, m.muteTopics, clusters, JSON.stringify(byField)],
   );
   const cf = new Map<number, number>();
   if (m.pos.length >= 2) {
@@ -126,6 +139,59 @@ function similarity(a: PaperFeat, b: PaperFeat): number {
   if (a.topics[0] && a.topics[0] === b.topics[0]) s += 0.12;
   if (a.authors.length && b.authors.some((x) => a.authors.includes(x))) s += 0.4;
   return s;
+}
+
+/** 0 for a brand-new reader, 1 once the model has seen roughly twenty batches of reading. */
+export function maturity(m: UserModel): number {
+  return clamp((m.n - 8) / 160, 0, 1);
+}
+
+type Quotas = { fieldCap: number; topicCap: number; outsideCap: number; mustCover: string[]; anchorPenalty: number };
+
+/**
+ * How a batch may be composed. A new reader's chosen fields share each batch
+ * evenly, no topic takes more than its share, and papers from outside the
+ * chosen fields are limited to exploration. As the model matures the caps
+ * open up and the ranking alone decides.
+ */
+function quotas(m: UserModel, statedTopics: string[], limit: number, eng: number, recentFields: Map<string, number>): Quotas {
+  const t = maturity(m);
+  const nf = Math.max(1, m.fields.length);
+  const u = 1 / nf;
+  const scope = new Set(statedTopics);
+  for (const f of m.fields) if (!topicsOfField(f).some((x) => scope.has(x.id))) topicsOfField(f).forEach((x) => scope.add(x.id));
+  const uT = clamp(1 / Math.max(1, scope.size), 0.2, 1);
+  const explore = eng < 0.12 ? 2 : 1;
+  return {
+    fieldCap: m.fields.length ? Math.ceil(limit * (u + t * (1 - u))) : limit,
+    topicCap: Math.ceil(limit * (uT + t * (1 - uT))),
+    // Exploration slots are added separately (below), so they count towards this.
+    outsideCap: m.fields.length ? Math.max(0, Math.round(limit * 0.35 * t) - explore) : limit,
+    // Every chosen field in every batch, as many as fit beside one free slot;
+    // if there are more fields than that, the ones seen least recently go first.
+    mustCover: t < 0.5 ? [...m.fields].sort((a, b) => (recentFields.get(a) ?? 0) - (recentFields.get(b) ?? 0)).slice(0, Math.max(0, limit - 1)) : [],
+    anchorPenalty: 0.3 + 0.5 * (1 - t),
+  };
+}
+
+const fieldOf = (f: PaperFeat, fields: string[]): string => {
+  const fl = topicField(f.topics[0] ?? '');
+  return fl && fields.includes(fl) ? fl : 'outside';
+};
+
+/** Reorders a batch so neighbouring cards come from different fields where possible. */
+function spread(items: Scored[], fields: string[]): Scored[] {
+  const rest = [...items];
+  const out: Scored[] = [];
+  let prev = '';
+  while (rest.length) {
+    let i = rest.findIndex((c) => fieldOf(c.f, fields) !== prev);
+    if (i < 0) i = 0;
+    const [c] = rest.splice(i, 1);
+    out.push(c);
+    prev = fieldOf(c.f, fields);
+  }
+  return out;
 }
 
 export type FeedResult = { items: PaperCard[]; empty: boolean; debug?: { id: number; src: string; z: number; zn: number; x: number[] }[] };
@@ -161,44 +227,110 @@ export async function rankFeed(user: SessionUser, opts: { exclude: number[]; rec
   // Diversity: maximal marginal relevance against what's chosen and what the
   // reader just saw.
   scored.sort((a, b) => b.zn - a.zn);
+  // The shortlist keeps the best papers of every field and topic, not only the
+  // best overall: early on, the top of the ranking can all sit next to one
+  // onboarding pick, and a quota can only choose from what is on the list.
   const pool = scored.slice(0, 140);
+  {
+    const inPool = new Set(pool);
+    const perGroup = new Map<string, number>();
+    for (const c of scored) {
+      if (inPool.has(c)) continue;
+      const fk = `f:${fieldOf(c.f, m.fields)}`;
+      const tk = `t:${c.f.topics[0] ?? ''}`;
+      if ((perGroup.get(fk) ?? 0) < 30 || (perGroup.get(tk) ?? 0) < 6) {
+        pool.push(c);
+        inPool.add(c);
+      }
+      perGroup.set(fk, (perGroup.get(fk) ?? 0) + 1);
+      perGroup.set(tk, (perGroup.get(tk) ?? 0) + 1);
+    }
+  }
   const recentF = opts.recent.slice(-6).map((id) => feats.get(id)).filter((f): f is PaperFeat => Boolean(f));
-  const chosen: Scored[] = [];
   const lambda = searching ? 1.6 : 0.9;
-  // Saturation: one loved paper, or one topic, shouldn't take over a batch.
+  const fields = m.fields;
+  const recentFields = new Map<string, number>();
+  for (const r of recentF) recentFields.set(fieldOf(r, fields), (recentFields.get(fieldOf(r, fields)) ?? 0) + 1);
+  const q = quotas(m, user.settings.topics ?? [], opts.limit, eng, recentFields);
+  // Saturation: one loved paper, one topic or one field shouldn't take over a batch.
   const perAnchor = new Map<number, number>();
   const perTopic = new Map<string, number>();
+  const perField = new Map<string, number>();
   const anchorOf = (c: Scored) => (c.d.nearPosId && (c.d.nearStrength ?? 0) >= 0.45 ? c.d.nearPosId : 0);
-  for (const r of recentF) if (r.topics[0]) perTopic.set(r.topics[0], (perTopic.get(r.topics[0]) ?? 0) + 0.5);
+  const fieldRoom = (c: Scored) => {
+    const fl = fieldOf(c.f, fields);
+    return (perField.get(fl) ?? 0) < (fl === 'outside' ? q.outsideCap : q.fieldCap);
+  };
+  const topicRoom = (c: Scored) => (perTopic.get(c.f.topics[0] ?? '') ?? 0) < q.topicCap;
+  const add = (c: Scored, sign = 1) => {
+    const anchor = anchorOf(c);
+    if (anchor) perAnchor.set(anchor, (perAnchor.get(anchor) ?? 0) + sign);
+    if (c.f.topics[0]) perTopic.set(c.f.topics[0], (perTopic.get(c.f.topics[0]) ?? 0) + sign);
+    const fl = fieldOf(c.f, fields);
+    perField.set(fl, (perField.get(fl) ?? 0) + sign);
+  };
+  const recentTopic = new Map<string, number>();
+  for (const r of recentF) if (r.topics[0]) recentTopic.set(r.topics[0], (recentTopic.get(r.topics[0]) ?? 0) + 0.5);
+
+  let chosen: Scored[] = [];
   while (chosen.length < opts.limit && pool.length) {
-    let bi = 0;
+    let bi = -1;
     let bv = -Infinity;
-    for (let i = 0; i < pool.length; i++) {
-      const c = pool[i];
-      let maxSim = 0;
-      for (const s of chosen) maxSim = Math.max(maxSim, similarity(c.f, s.f));
-      for (const r of recentF) maxSim = Math.max(maxSim, similarity(c.f, r) * 0.8);
-      const anchor = anchorOf(c);
-      const sameAnchor = anchor ? perAnchor.get(anchor) ?? 0 : 0;
-      const sameTopic = Math.max(0, (perTopic.get(c.f.topics[0] ?? '') ?? 0) - 2);
-      const v = c.zn - lambda * maxSim - 0.3 * sameAnchor - 0.15 * sameTopic;
-      if (v > bv) [bv, bi] = [v, i];
+    // Respect the quotas while anything eligible is left; relax them only if not.
+    for (const strict of [true, false]) {
+      for (let i = 0; i < pool.length; i++) {
+        const c = pool[i];
+        if (strict && (!fieldRoom(c) || !topicRoom(c))) continue;
+        let maxSim = 0;
+        for (const s of chosen) maxSim = Math.max(maxSim, similarity(c.f, s.f));
+        for (const r of recentF) maxSim = Math.max(maxSim, similarity(c.f, r) * 0.8);
+        const anchor = anchorOf(c);
+        const sameAnchor = anchor ? perAnchor.get(anchor) ?? 0 : 0;
+        const sameTopic = Math.max(0, (perTopic.get(c.f.topics[0] ?? '') ?? 0) + (recentTopic.get(c.f.topics[0] ?? '') ?? 0) - 2);
+        const v = c.zn - lambda * maxSim - q.anchorPenalty * sameAnchor - 0.15 * sameTopic;
+        if (v > bv) [bv, bi] = [v, i];
+      }
+      if (bi >= 0) break;
     }
+    if (bi < 0) break;
     const pick = pool.splice(bi, 1)[0];
     chosen.push(pick);
-    const anchor = anchorOf(pick);
-    if (anchor) perAnchor.set(anchor, (perAnchor.get(anchor) ?? 0) + 1);
-    if (pick.f.topics[0]) perTopic.set(pick.f.topics[0], (perTopic.get(pick.f.topics[0]) ?? 0) + 1);
+    add(pick);
+  }
+
+  // Swap out the weakest paper of the most crowded field for `c`.
+  const swapIn = (c: Scored, keepCovered: boolean) => {
+    const counts = [...perField.entries()].filter(([fl]) => !keepCovered || !q.mustCover.includes(fl) || (perField.get(fl) ?? 0) > 1);
+    counts.sort((a, b) => b[1] - a[1]);
+    const crowded = counts[0]?.[0];
+    if (!crowded) return false;
+    const victims = chosen.filter((x) => fieldOf(x.f, fields) === crowded).sort((a, b) => a.zn - b.zn);
+    const victim = victims[0];
+    if (!victim) return false;
+    chosen = chosen.map((x) => (x === victim ? c : x));
+    add(victim, -1);
+    add(c);
+    return true;
+  };
+
+  // Coverage: while the model is young, every chosen field appears in every
+  // batch. The reader asked for these fields, so the best paper of a field
+  // gets in even when it scores below the rest of the batch.
+  const floor = Math.min(...chosen.map((c) => c.z)) - 2.5;
+  for (const fl of q.mustCover) {
+    if ((perField.get(fl) ?? 0) > 0) continue;
+    const best = scored.filter((s) => !chosen.includes(s) && fieldOf(s.f, fields) === fl).sort((a, b) => b.zn - a.zn)[0];
+    if (best) swapIn(best, true);
   }
 
   // Exploration: keep a paper or two from outside the usual topics in a
   // batch, provided they aren't hopeless for this reader.
   const slots = opts.limit >= 6 ? (eng < 0.12 ? 2 : 1) - chosen.filter((c) => c.src === 'explore').length : 0;
   if (slots > 0) {
-    const floor = Math.min(...chosen.map((c) => c.z)) - 2.5;
     const explore = scored.filter((s) => s.src === 'explore' && s.z > floor && !chosen.includes(s)).sort((a, b) => b.zn - a.zn).slice(0, slots);
-    explore.forEach((e, i) => chosen.splice(Math.min(i === 0 ? 4 : 7, chosen.length - 1), 1, e));
+    for (const e of explore) swapIn(e, true);
   }
+  chosen = spread(chosen, fields);
 
   const cards = await getCards(chosen.map((c) => c.f.id), user.id);
   const titles = await refTitles(chosen, ctx0);
@@ -272,6 +404,10 @@ function explain(
   if (c.x[11] > 0.2) options.push({ v: contrib[11], reason: 'Saved by readers whose shelves overlap with yours.' });
   if (c.x[15] > 0.8) options.push({ v: contrib[15], reason: 'Close to the centre of what you’ve been reading.' });
   if (topic && c.x[5] > 0.2) options.push({ v: contrib[5], reason: `From ${topic.toLowerCase()}, one of your topics.` });
+  const fl = c.d.topic ? topicField(c.d.topic) : card.topics[0] ? topicField(card.topics[0]) : undefined;
+  if (topic && fl && m.fields.includes(fl)) {
+    options.push({ v: 0.05, reason: `From ${topic.toLowerCase()}, part of ${FIELD_BY_ID.get(fl)?.label.toLowerCase() ?? 'a field you follow'}, which you follow.` });
+  }
   if (topic && c.x[8] > 0.6) options.push({ v: contrib[8] * 0.8, reason: `Just out in ${topic.toLowerCase()}.` });
   // The same footnote three times in a row reads like a machine; prefer a
   // reason not yet given in this batch when it is nearly as strong.
