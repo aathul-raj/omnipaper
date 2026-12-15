@@ -1,0 +1,198 @@
+/**
+ * Schema migrations. Each migration is a list of idempotent statements, so a
+ * migration that is interrupted can simply run again.
+ */
+type Runner = (text: string, params: unknown[]) => Promise<Record<string, unknown>[]>;
+
+const MIGRATIONS: { version: number; statements: string[] }[] = [
+  {
+    version: 1,
+    statements: [
+      `CREATE TABLE IF NOT EXISTS users (
+        id serial PRIMARY KEY,
+        username text NOT NULL,
+        username_lower text NOT NULL UNIQUE,
+        password_hash text NOT NULL,
+        onboarded boolean NOT NULL DEFAULT false,
+        settings jsonb NOT NULL DEFAULT '{}'::jsonb,
+        created_at timestamptz NOT NULL DEFAULT now()
+      )`,
+      `CREATE TABLE IF NOT EXISTS sessions (
+        token_hash text PRIMARY KEY,
+        user_id int NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        last_seen_at timestamptz NOT NULL DEFAULT now(),
+        expires_at timestamptz NOT NULL,
+        user_agent text
+      )`,
+      `CREATE INDEX IF NOT EXISTS sessions_user_idx ON sessions(user_id)`,
+      `CREATE TABLE IF NOT EXISTS auth_failures (
+        id bigserial PRIMARY KEY,
+        key text NOT NULL,
+        at timestamptz NOT NULL DEFAULT now()
+      )`,
+      `CREATE INDEX IF NOT EXISTS auth_failures_key_idx ON auth_failures(key, at)`,
+      `CREATE TABLE IF NOT EXISTS papers (
+        id serial PRIMARY KEY,
+        key text NOT NULL UNIQUE,
+        source text NOT NULL,
+        title text NOT NULL,
+        title_norm text NOT NULL,
+        abstract text NOT NULL,
+        authors text[] NOT NULL DEFAULT '{}',
+        author_count int NOT NULL DEFAULT 0,
+        published_at timestamptz NOT NULL,
+        topics text[] NOT NULL DEFAULT '{}',
+        raw_categories text[] NOT NULL DEFAULT '{}',
+        venue text,
+        doi text,
+        arxiv_id text,
+        url text NOT NULL,
+        pdf_url text,
+        terms jsonb NOT NULL DEFAULT '{}'::jsonb,
+        term_keys text[] NOT NULL DEFAULT '{}',
+        hf_upvotes int NOT NULL DEFAULT 0,
+        hn_points int NOT NULL DEFAULT 0,
+        hn_comments int NOT NULL DEFAULT 0,
+        citations int NOT NULL DEFAULT 0,
+        saves int NOT NULL DEFAULT 0,
+        opens int NOT NULL DEFAULT 0,
+        views int NOT NULL DEFAULT 0,
+        dismissals int NOT NULL DEFAULT 0,
+        attention real NOT NULL DEFAULT 0,
+        trend_score real NOT NULL DEFAULT 0,
+        ingested_at timestamptz NOT NULL DEFAULT now(),
+        updated_at timestamptz NOT NULL DEFAULT now()
+      )`,
+      `CREATE INDEX IF NOT EXISTS papers_doi_idx ON papers (lower(doi)) WHERE doi IS NOT NULL`,
+      `CREATE INDEX IF NOT EXISTS papers_arxiv_idx ON papers (arxiv_id) WHERE arxiv_id IS NOT NULL`,
+      `CREATE INDEX IF NOT EXISTS papers_title_norm_idx ON papers (title_norm)`,
+      `CREATE INDEX IF NOT EXISTS papers_published_idx ON papers (published_at DESC)`,
+      `CREATE INDEX IF NOT EXISTS papers_trend_idx ON papers (trend_score DESC)`,
+      `CREATE INDEX IF NOT EXISTS papers_topics_idx ON papers USING gin (topics)`,
+      `CREATE INDEX IF NOT EXISTS papers_term_keys_idx ON papers USING gin (term_keys)`,
+      `CREATE INDEX IF NOT EXISTS papers_fts_idx ON papers USING gin (to_tsvector('english', title || ' ' || abstract))`,
+      `CREATE TABLE IF NOT EXISTS paper_snapshots (
+        paper_id int NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
+        taken_at timestamptz NOT NULL,
+        attention real NOT NULL,
+        PRIMARY KEY (paper_id, taken_at)
+      )`,
+      `CREATE TABLE IF NOT EXISTS term_stats (
+        term text PRIMARY KEY,
+        df int NOT NULL DEFAULT 0
+      )`,
+      `CREATE TABLE IF NOT EXISTS impressions (
+        user_id int NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        paper_id int NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
+        first_seen_at timestamptz NOT NULL DEFAULT now(),
+        last_seen_at timestamptz NOT NULL DEFAULT now(),
+        dwell_ms int NOT NULL DEFAULT 0,
+        views int NOT NULL DEFAULT 0,
+        reward real NOT NULL DEFAULT 0,
+        flags int NOT NULL DEFAULT 0,
+        surface text,
+        PRIMARY KEY (user_id, paper_id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS impressions_paper_idx ON impressions (paper_id)`,
+      `CREATE INDEX IF NOT EXISTS impressions_user_time_idx ON impressions (user_id, last_seen_at DESC)`,
+      `CREATE TABLE IF NOT EXISTS events (
+        id bigserial PRIMARY KEY,
+        user_id int NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        paper_id int REFERENCES papers(id) ON DELETE CASCADE,
+        kind text NOT NULL,
+        value real NOT NULL DEFAULT 0,
+        at timestamptz NOT NULL DEFAULT now()
+      )`,
+      `CREATE INDEX IF NOT EXISTS events_at_idx ON events (at)`,
+      `CREATE INDEX IF NOT EXISTS events_paper_idx ON events (paper_id, at)`,
+      `CREATE TABLE IF NOT EXISTS saves (
+        user_id int NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        paper_id int NOT NULL REFERENCES papers(id),
+        note text CHECK (note IS NULL OR char_length(note) <= 140),
+        is_read boolean NOT NULL DEFAULT false,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        updated_at timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY (user_id, paper_id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS saves_paper_idx ON saves (paper_id)`,
+      `CREATE TABLE IF NOT EXISTS collections (
+        id serial PRIMARY KEY,
+        user_id int NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 60),
+        created_at timestamptz NOT NULL DEFAULT now()
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS collections_user_name_idx ON collections (user_id, lower(name))`,
+      `CREATE TABLE IF NOT EXISTS collection_items (
+        collection_id int NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
+        user_id int NOT NULL,
+        paper_id int NOT NULL,
+        added_at timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY (collection_id, paper_id),
+        FOREIGN KEY (user_id, paper_id) REFERENCES saves(user_id, paper_id) ON DELETE CASCADE
+      )`,
+      `CREATE INDEX IF NOT EXISTS collection_items_user_idx ON collection_items (user_id, paper_id)`,
+      `CREATE TABLE IF NOT EXISTS user_models (
+        user_id int PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        model jsonb NOT NULL,
+        updated_at timestamptz NOT NULL DEFAULT now()
+      )`,
+      `CREATE TABLE IF NOT EXISTS app_state (
+        key text PRIMARY KEY,
+        value jsonb NOT NULL DEFAULT '{}'::jsonb,
+        locked_until timestamptz,
+        updated_at timestamptz NOT NULL DEFAULT now()
+      )`,
+    ],
+  },
+  {
+    // Latent semantic space (see lib/reco/lsa.ts and lib/reco/semantic.ts).
+    version: 2,
+    statements: [
+      `ALTER TABLE papers ADD COLUMN IF NOT EXISTS emb text`,
+      `ALTER TABLE papers ADD COLUMN IF NOT EXISTS emb_v int NOT NULL DEFAULT 0`,
+      `ALTER TABLE papers ADD COLUMN IF NOT EXISTS sem_keys int[]`,
+      `CREATE INDEX IF NOT EXISTS papers_sem_keys_idx ON papers USING gin (sem_keys)`,
+      `CREATE INDEX IF NOT EXISTS papers_emb_v_idx ON papers (emb_v, id)`,
+      `CREATE TABLE IF NOT EXISTS term_vecs (
+        term text PRIMARY KEY,
+        v text NOT NULL
+      )`,
+    ],
+  },
+];
+
+export const LATEST_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
+
+async function currentVersion(run: Runner): Promise<number> {
+  try {
+    const rows = await run(`SELECT coalesce(max(version), 0) AS v FROM schema_migrations`, []);
+    return Number(rows[0]?.v ?? 0);
+  } catch {
+    return 0;
+  }
+}
+
+export async function migrate(run: Runner): Promise<void> {
+  if ((await currentVersion(run)) >= LATEST_VERSION) return;
+  await run(
+    `CREATE TABLE IF NOT EXISTS schema_migrations (version int PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`,
+    [],
+  );
+  const current = await currentVersion(run);
+  for (const m of MIGRATIONS) {
+    if (m.version <= current) continue;
+    for (const stmt of m.statements) {
+      try {
+        await run(stmt, []);
+      } catch (err) {
+        // Two cold starts racing on CREATE ... IF NOT EXISTS can collide on the
+        // catalog; the statement is idempotent, so one retry settles it.
+        await new Promise((r) => setTimeout(r, 400));
+        await run(stmt, []);
+        void err;
+      }
+    }
+    await run(`INSERT INTO schema_migrations (version) VALUES ($1) ON CONFLICT DO NOTHING`, [m.version]);
+  }
+}

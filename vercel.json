@@ -1,0 +1,12 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "fluid": true,
+  "crons": [
+    { "path": "/api/cron/ingest?slot=1", "schedule": "30 1 * * *" },
+    { "path": "/api/cron/ingest?slot=2", "schedule": "30 5 * * *" },
+    { "path": "/api/cron/ingest?slot=3", "schedule": "30 9 * * *" },
+    { "path": "/api/cron/ingest?slot=4", "schedule": "30 13 * * *" },
+    { "path": "/api/cron/ingest?slot=5", "schedule": "30 17 * * *" },
+    { "path": "/api/cron/ingest?slot=6", "schedule": "30 21 * * *" }
+  ]
+}

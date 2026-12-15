@@ -1,0 +1,11 @@
+'use client';
+import { useEffect } from 'react';
+import { track } from '@/lib/client';
+
+/** Searches tell the feed what you're looking for right now. */
+export function SearchSignal({ q }: { q: string }) {
+  useEffect(() => {
+    track({ t: 'search', q, s: 'search' });
+  }, [q]);
+  return null;
+}

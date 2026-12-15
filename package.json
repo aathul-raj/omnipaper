@@ -1,0 +1,36 @@
+{
+  "name": "omnipaper",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A reading feed for the research literature.",
+  "scripts": {
+    "dev": "next dev",
+    "build": "tsx scripts/setup.ts && next build",
+    "build:app": "next build",
+    "start": "next start",
+    "setup": "tsx scripts/setup.ts",
+    "ingest": "tsx scripts/ingest.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "engines": {
+    "node": ">=20.9"
+  },
+  "dependencies": {
+    "@neondatabase/serverless": "^1.2.2",
+    "@phosphor-icons/react": "^2.1.10",
+    "fast-xml-parser": "^5.12.1",
+    "katex": "^0.19.1",
+    "next": "16.5.1",
+    "pg": "^8.23.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "tsx": "^4.23.16"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "typescript": "5.9.3"
+  }
+}
