@@ -1,6 +1,6 @@
 # Omnipaper
 
-A reading feed for new research. Omnipaper gathers fresh papers from arXiv, bioRxiv, medRxiv, OSF Preprints, Europe PMC and OpenAlex and shows them one abstract to a screen. It learns what holds your attention from how you read, not only from what you click. Save what you mean to read into named groups, each paper with a note of up to 140 characters, and follow what is gaining attention on the Trending page.
+A reading feed for new research, from the sciences to the humanities. Omnipaper gathers fresh papers from arXiv, bioRxiv, medRxiv, OSF Preprints, Europe PMC and OpenAlex (including history, literature and language, philosophy and religion, and the arts) and shows them one abstract to a screen. It learns what holds your attention from how you read, not only from what you click. Save what you mean to read into named groups, each paper with a note of up to 140 characters, and follow what is gaining attention on the Trending page.
 
 [![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2FYOUR-GITHUB-USER%2Fomnipaper&project-name=omnipaper&repository-name=omnipaper&stores=%5B%7B%22type%22%3A%22integration%22%2C%22integrationSlug%22%3A%22neon%22%2C%22productSlug%22%3A%22neon%22%2C%22protocol%22%3A%22storage%22%7D%5D)
 
@@ -19,7 +19,7 @@ The button clones the repository into your Vercel account and provisions a **Neo
 
 **If the database wasn't attached** (for example, you imported the repository by hand): in the Vercel project go to **Storage → Create → Neon**, connect it to the project, then **Redeploy**. Omnipaper reads `DATABASE_URL` or `POSTGRES_URL`, whichever the integration provides, and creates its own schema on first use.
 
-**Recommended:** add a `CRON_SECRET` environment variable (any long random string). Vercel then signs its cron calls and the ingest endpoint rejects everyone else.
+**Required:** add a `CRON_SECRET` environment variable (any long random string). Vercel then signs its cron calls and the ingest endpoint rejects everyone else; in production the endpoint refuses to run without it. It also keys the hashes used for rate limiting.
 
 ### How the index stays fresh on the free plan
 
@@ -53,7 +53,8 @@ Other scripts:
 | Variable | Required | Purpose |
 | --- | --- | --- |
 | `DATABASE_URL` / `POSTGRES_URL` | yes (set by the Neon integration) | Postgres connection string. Neon hosts use Neon's HTTP driver; other hosts use `pg`. |
-| `CRON_SECRET` | recommended | Protects `/api/cron/ingest`. |
+| `CRON_SECRET` | required in production | Protects `/api/cron/ingest`; also keys the IP hashes for rate limits unless `SESSION_SECRET` is set. |
+| `SESSION_SECRET` | optional | A separate key for those IP hashes. |
 | `OPENALEX_API_KEY` | recommended | A free key from openalex.org. With it, OpenAlex fetches 100 articles per request and covers all 16 fields every day; without it, a small shared daily allowance covers two fields per run. |
 | `MAX_PAPERS` | optional | Soft cap on stored papers, default 45,000. Each paper takes about 9.5 KB with its indexes, so the default uses roughly 430 MB of Neon Free's 1 GB. Saved papers are never pruned. |
 | `OMNIPAPER_SEED_MS` | optional | Build-time seeding budget, default 240,000 ms. |
@@ -74,22 +75,24 @@ The feed works like a short-video feed, driven by attention rather than likes, b
 - Beta posteriors over about 70 topics, sampled with Thompson sampling so uncertain topics still get tried;
 - author affinities;
 - recent loved and dismissed papers, used as item-to-item anchors;
-- your semantic taste vector;
+- your interests in the semantic space: loved papers grouped by closeness, so separate interests (say, exoplanets and medieval history) each keep their own centre instead of being averaged into one;
 - your personal offsets to a logistic-regression ranker over 16 features, trained online on top of global weights that every reader's feedback refines.
 
 Updates use the features as they were *before* each event, so the ranker never learns from its own answer.
 
 **Each batch** (`lib/reco/feed.ts`):
-1. Draws candidates from seven independent sources: your topics, your terms, your semantic neighbourhood, readers with overlapping libraries, trending papers, the newest papers in your fields, and a random exploration pool.
+1. Draws candidates from eight independent sources: your topics, your terms, the semantic neighbourhood of each of your interests, readers with overlapping libraries, trending papers, the newest papers in your fields, a sample from every field you follow, and a random exploration pool.
 2. Scores them with exploration noise.
-3. Re-ranks for diversity, so one loved paper or one topic can't take over a batch.
+3. Re-ranks for diversity, so one loved paper, one topic or one author can't take over a batch (repeated authors decay, as in X's open-sourced ranker).
 4. Writes a footnote saying why each paper is there.
 
 **Breadth first.** A new reader's feed covers everything they said they read. While the model is young, every field you chose has a fair share of every batch and appears in every batch. No single topic, and no single loved paper, can take more than its share. The best papers of each field and topic are always kept on the shortlist, so one onboarding pick or one long read can't tilt the whole feed. As evidence accumulates, over roughly twenty batches, the shares relax until the ranking alone decides. Learning runs from the first card throughout; early on it decides *which* papers fill each field's share, and later *how large* each share is. Neighbouring cards come from different fields where possible.
 
 Exploration adapts to engagement. If you keep scrolling past everything, batches widen and take more risks until something lands. Once something does, the feed narrows towards it.
 
-**Evaluation.** The ranker was tuned against simulated readers whose real taste was hidden from their onboarding answers: diffusion models plus protein design, LLM reasoning, and exoplanets. Each reader lingered on abstracts that matched and skipped the rest in one or two seconds, on the real index. Averaged over four runs, the two broader tastes went from a 2.6–4.5% base rate to 50–85% of each batch within two to four batches of eight. For the narrowest taste, every exoplanet paper in the index (a 1.7% base rate) was found. A second simulation checks breadth. A reader who chose computer science, biology and physics, and whose single onboarding pick was a biology paper, now gets about a third of each batch from every field from the first batch onwards. Before breadth-first composition, the same reader got about 80% biology.
+**Design notes.** The approach follows what current large feeds do, scaled to a free serverless plan. Like X's open-sourced *For You* ranker, it predicts engagement from a reader's recent history, counts explicit negative actions against a paper, and decays repeated authors. Like multi-interest retrieval (MIND, ComiRec, SPARC), it keeps several interest centres per reader. Dwell time is judged against each abstract's length and your own reading pace, the same correction duration-aware rewards make for video length. Large generative recommenders (OneRec) and transformer rankers need GPU training on billions of interactions, so they don't fit here. Neural paper embeddings such as SPECTER2 would sharpen the semantic space, but need either a model runtime too large for a free function or an outside API.
+
+**Evaluation.** The ranker was tuned against simulated readers whose real taste was hidden from their onboarding answers: diffusion models plus protein design, LLM reasoning, and exoplanets. Each reader lingered on abstracts that matched and skipped the rest in one or two seconds, on the real index. Averaged over four runs, the two broader tastes went from a 2.6–4.5% base rate to 50–85% of each batch within two to four batches of eight. For the narrowest taste, every exoplanet paper in the index (a 1.7% base rate) was found. A second simulation checks breadth. A reader who chose computer science, biology and physics, and whose single onboarding pick was a biology paper, now gets about a third of each batch from every field from the first batch onwards. Before breadth-first composition, the same reader got about 80% biology. A third simulation gives readers two unrelated hidden interests. With one average taste vector, a reader who liked robotics and immunology got a 10 : 29 split of matching papers, and both interests appeared together in 3 of 8 later batches. With multi-interest modelling the split is 22 : 21, both appear in 5 of 8 batches, and single-interest results are unchanged.
 
 You can see and edit what the model believes in **Settings → What Omnipaper has learned**: topic affinities, recurring threads (click one to forget it), authors you return to, and muted topics and authors. **Reset recommendations** keeps your library and starts the model again.
 
@@ -104,22 +107,40 @@ Attention combines Hugging Face daily-paper upvotes, Hacker News points and comm
 
 | Source | What is taken |
 | --- | --- |
-| arXiv | Daily announcement feeds for every archive, via `rss.arxiv.org`. The API is used for id lookups and the first backfill. |
+| arXiv | Daily announcement feeds for every archive, via `rss.arxiv.org`, including history and philosophy of physics and history of mathematics. The API is used for id lookups and the first backfill. |
 | bioRxiv, medRxiv | Recent first versions, paged by date window. |
 | OSF Preprints | PsyArXiv, SocArXiv, EdArXiv. |
 | Europe PMC | Other preprint servers, plus the most-cited recent open-access journal articles. |
-| OpenAlex | Highly cited recent open-access journal articles in English, rotating through fields. |
+| OpenAlex | Sciences and social sciences: highly cited recent open-access articles, rotating through fields. Humanities (history, archaeology and classics, literature and linguistics, philosophy and religion, art, music, film and museums): the newest articles from core journals, since citations come too slowly to rank new work there. English only, checked against the text as well as the metadata. |
 | Hugging Face, Hacker News | Attention signals for papers already in the index, plus new papers from HF daily papers. |
 
 Duplicates across sources are merged by DOI, arXiv id and normalised title. ChemRxiv is not included: its API sits behind a bot challenge that blocks server-side requests.
 
 ## Accounts and security
 
+**Passwords and sessions**
 - Accounts are a username and password; there are no third-party sign-ins. Passwords are hashed with scrypt (N=2¹⁵). Weak, common and username-containing passwords are refused.
-- Sessions are random 256-bit tokens, stored only as SHA-256 hashes, in an `HttpOnly`, `SameSite=Lax` cookie (`__Host-` prefixed on Vercel) with a 30-day sliding expiry.
-- Sign-in is rate-limited per username and per IP, and unknown usernames take as long to reject as wrong passwords.
-- API routes check the request origin. Production responses carry a strict Content-Security-Policy, HSTS and frame denial.
-- Account deletion removes the library, notes and reading history.
+- Sessions are random 256-bit tokens, stored only as SHA-256 hashes, in an `HttpOnly`, `SameSite=Lax` cookie (`__Host-` prefixed on Vercel) with a 30-day sliding expiry. A reader keeps at most 20 sessions. Changing the password signs out every other session.
+- Sign-in is rate-limited per username and per IP, and unknown usernames take as long to reject as wrong passwords. Re-entering the password to change it or delete the account has the same lockout, so a borrowed session can't guess it.
+- After signing in, only same-site paths are followed (`//host`, `/\host`, `/..//host` and control characters are refused).
+
+**Requests**
+- JSON API routes refuse cross-site requests three ways: the `SameSite` cookie; `Origin` and `Sec-Fetch-Site` checks on anything that changes state; and request bodies must be JSON, which a form on another site cannot send. Server actions get Next.js's own origin check.
+- Every reader has per-minute limits on API requests, counted in Postgres so they hold across serverless instances (`lib/ratelimit.ts`).
+- The cron endpoint requires `CRON_SECRET` in production, compared in constant time.
+
+**Pages**
+- Every page gets a Content-Security-Policy with a fresh nonce from `proxy.ts`, so only the app's own scripts run (no `'unsafe-inline'` scripts). API responses get `default-src 'none'`. HSTS, frame denial, `nosniff` and a same-origin opener policy are set everywhere.
+- Abstracts are escaped before typesetting, and KaTeX runs with `trust: false`.
+- Links from paper metadata are kept only if they are plain `http(s)` URLs, at ingest and again before display.
+
+**Data**
+- Nothing one reader does is visible to another. Collaborative suggestions, "readers who saved this" and save counts appear only when at least three other readers stand behind them, so they can't single out one person's library.
+- A reader's actions count once per paper towards the shared ranking weights and the public counters. Each reader can also make only so many shared updates a day. Replaying events can't push a paper up the trending list or skew everyone's feed.
+- Words from papers and searches are stored in prototype-free maps, so terms like `constructor` can't corrupt a reader's model.
+- IP addresses are never stored; rate limits key on a keyed hash of them. Raw reading events are kept for 45 days.
+- Responses from outside sources are size-capped, and API keys are removed from stored error messages.
+- Deleting an account removes the library, notes, groups, reading history, model, sessions and rate-limit records.
 
 ## Project layout
 

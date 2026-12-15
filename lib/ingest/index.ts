@@ -1,3 +1,4 @@
+import { redactSecrets } from '../url';
 import { asJson, query, queryOne, toNum } from '../db';
 import { fetchArxivByIds, runArxiv } from './sources/arxiv';
 import { runEuropePmc } from './sources/europepmc';
@@ -172,7 +173,7 @@ export async function runIngest(opts: { budgetMs: number; force?: boolean; only?
         report.ran.push({ id: j.id, added: res.added, ms: Date.now() - t0, note: res.note });
         log(`  ${j.label}: +${res.added} in ${Date.now() - t0}ms${res.note ? ` (${res.note})` : ''}`);
       } catch (err) {
-        const msg = (err as Error).message?.slice(0, 300) || 'failed';
+        const msg = redactSecrets((err as Error).message ?? '').slice(0, 300) || 'failed';
         state.jobs[j.id] = { ...s, lastRun: Date.now(), lastError: msg };
         report.ran.push({ id: j.id, added: 0, ms: Date.now() - t0, error: msg });
         log(`  ${j.label}: error ${msg}`);
@@ -241,6 +242,7 @@ export async function prune(): Promise<string> {
   await query(`DELETE FROM events WHERE at < now() - interval '45 days'`);
   await query(`DELETE FROM paper_snapshots WHERE taken_at < now() - interval '45 days'`);
   await query(`DELETE FROM auth_failures WHERE at < now() - interval '1 day'`);
+  await query(`DELETE FROM rate_hits WHERE at < now() - interval '1 day'`);
   await query(`DELETE FROM sessions WHERE expires_at < now()`);
   const terms = await queryOne<{ n: number }>(`SELECT count(*)::int AS n FROM term_stats`);
   if (toNum(terms?.n) > 400_000) await query(`DELETE FROM term_stats WHERE df <= 1`);

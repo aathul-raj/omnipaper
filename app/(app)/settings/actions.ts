@@ -1,8 +1,9 @@
 'use server';
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
-import { createSession, destroySession, hashPassword, requireUser, validatePassword, verifyPassword, type UserSettings } from '@/lib/auth';
-import { query, queryOne } from '@/lib/db';
+import { confirmPassword, createSession, destroySession, hashPassword, requireUser, validatePassword, type UserSettings } from '@/lib/auth';
+import { TOPIC_BY_ID } from '@/lib/taxonomy';
+import { query } from '@/lib/db';
 import { sanitizeInterests, type InterestInput } from '@/lib/interests';
 import { resetModel } from '@/lib/reco/learn';
 import { loadModel, saveModel, seedFromSettings } from '@/lib/reco/model';
@@ -35,13 +36,14 @@ export async function forgetTermAction(term: string) {
 
 export async function unmuteTopicAction(topic: string) {
   const user = await requireUser();
+  if (!TOPIC_BY_ID.has(String(topic))) return;
   await muteTopic(user.id, user.settings, String(topic), false);
   revalidatePath('/settings');
 }
 
 export async function unmuteAuthorAction(author: string) {
   const user = await requireUser();
-  await muteAuthor(user.id, user.settings, String(author), false);
+  await muteAuthor(user.id, user.settings, String(author).slice(0, 120), false);
   revalidatePath('/settings');
 }
 
@@ -51,8 +53,9 @@ export async function changePassword(_: FormState, form: FormData): Promise<Form
   const user = await requireUser();
   const current = String(form.get('current') ?? '');
   const next = String(form.get('next') ?? '');
-  const row = await queryOne<{ password_hash: string }>(`SELECT password_hash FROM users WHERE id = $1`, [user.id]);
-  if (!row || !(await verifyPassword(current, row.password_hash))) return { error: 'Your current password is incorrect.' };
+  const check = await confirmPassword(user, current);
+  if (check === 'locked') return { error: 'Too many attempts. Wait fifteen minutes and try again.' };
+  if (check === 'wrong') return { error: 'Your current password is incorrect.' };
   const err = validatePassword(next, user.username);
   if (err) return { error: err };
   await query(`UPDATE users SET password_hash = $2 WHERE id = $1`, [user.id, await hashPassword(next)]);
@@ -74,12 +77,16 @@ export async function deleteAccount(_: FormState, form: FormData): Promise<FormS
   const confirm = String(form.get('confirm') ?? '').trim();
   const password = String(form.get('password') ?? '');
   if (confirm.toLowerCase() !== user.username.toLowerCase()) return { error: 'Type your username exactly to confirm.' };
-  const row = await queryOne<{ password_hash: string }>(`SELECT password_hash FROM users WHERE id = $1`, [user.id]);
-  if (!row || !(await verifyPassword(password, row.password_hash))) return { error: 'Password is incorrect.' };
+  const check = await confirmPassword(user, password);
+  if (check === 'locked') return { error: 'Too many attempts. Wait fifteen minutes and try again.' };
+  if (check === 'wrong') return { error: 'Password is incorrect.' };
   // Counters on papers keep their history; the person's own data is removed.
+  // Sessions, reading history, the model, groups and notes go with the user row.
   await query(`DELETE FROM collection_items WHERE user_id = $1`, [user.id]);
   await query(`DELETE FROM saves WHERE user_id = $1`, [user.id]);
   await query(`DELETE FROM users WHERE id = $1`, [user.id]);
+  await query(`DELETE FROM auth_failures WHERE key = $1`, [`u:${user.username.toLowerCase()}`]);
+  await query(`DELETE FROM rate_hits WHERE key LIKE $1`, [`%:${user.id}`]);
   await destroySession().catch(() => {});
   redirect('/');
 }

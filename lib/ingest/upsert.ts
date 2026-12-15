@@ -1,6 +1,7 @@
 import { query, queryOne, toNum } from '../db';
 import { embedNew } from '../reco/semantic';
 import { analyze, idfFrom, normalizeTitle, termVector } from '../text';
+import { safeHttpUrl } from '../url';
 import type { RawPaper } from './types';
 
 /**
@@ -18,13 +19,18 @@ function sanitize(p: RawPaper): RawPaper | null {
   if (title.length < 8 || abstract.length < 80) return null;
   let published = p.publishedAt;
   if (Number.isNaN(published.getTime()) || published.getTime() > Date.now() + 86400_000) published = new Date();
+  const doi = p.doi ? p.doi.trim().replace(/^https?:\/\/(dx\.)?doi\.org\//, '').slice(0, 200) : null;
+  const url = safeHttpUrl(p.url) ?? (doi ? `https://doi.org/${doi}` : null);
+  if (!url) return null;
   return {
     ...p,
+    url,
+    pdfUrl: safeHttpUrl(p.pdfUrl),
     title,
     abstract,
     authors: p.authors.map((a) => a.slice(0, 120)).filter(Boolean).slice(0, 60),
     publishedAt: published,
-    doi: p.doi ? p.doi.trim().replace(/^https?:\/\/(dx\.)?doi\.org\//, '').slice(0, 200) : null,
+    doi,
     topics: [...new Set(p.topics)].slice(0, 4),
   };
 }

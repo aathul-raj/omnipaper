@@ -18,6 +18,7 @@
  *               every reader's feedback trains
  */
 import { asJson, query, queryOne } from '../db';
+import { dict, numDict, type Dict } from '../dict';
 import { DEFAULT_TOPIC, topicsOfField } from '../taxonomy';
 import { queryTerms } from '../text';
 import type { UserSettings } from '../auth';
@@ -62,6 +63,8 @@ export type UserModel = {
   neg: number[];
   speed: number; // characters per second while reading
   eng: number; // recent engagement rate (EMA of positive outcomes per card)
+  gDay?: string; // day (UTC) of gN
+  gN?: number; // updates this reader made to the shared weights that day
   muteTopics: string[];
   muteAuthors: string[];
   kw: string[];
@@ -71,7 +74,7 @@ export type UserModel = {
 
 export function emptyModel(): UserModel {
   return {
-    v: 1, lt: {}, st: {}, stAt: Date.now(), topics: {}, au: {}, lbl: {}, w: new Array(D).fill(0), n: 0,
+    v: 1, lt: dict(), st: dict(), stAt: Date.now(), topics: dict(), au: dict(), lbl: dict(), w: new Array(D).fill(0), n: 0,
     pos: [], neg: [], speed: 22, eng: 0.25, muteTopics: [], muteAuthors: [], kw: [], kwStems: [], fields: [],
   };
 }
@@ -102,8 +105,8 @@ export function seedFromSettings(model: UserModel, s: UserSettings, previous?: U
   }
   m.kw = (s.keywords ?? []).map((k) => k.trim()).filter(Boolean).slice(0, 20);
   m.kwStems = [];
-  const lt = { ...m.lt };
-  const lbl = { ...m.lbl };
+  const lt = dict(m.lt);
+  const lbl = dict(m.lbl);
   for (const k of m.kw) {
     const stems = queryTerms(k);
     // Prefer the phrase (bigram) when the keyword has several words.
@@ -131,7 +134,7 @@ export async function loadModel(userId: number, settings?: UserSettings): Promis
     const m = { ...emptyModel(), ...asJson<Partial<UserModel>>(row.model, {}) } as UserModel;
     // Models saved before a feature was added keep what they learned.
     m.w = padWeights(m.w);
-    return m;
+    return cleanMaps(m);
   }
   return seedFromSettings(emptyModel(), settings ?? {});
 }
@@ -216,11 +219,35 @@ export function sampleBeta(a: number, b: number): number {
 }
 
 /** Keeps the n entries with the largest magnitude. */
-export function topN(v: Record<string, number>, n: number, minAbs = 1e-4): Record<string, number> {
-  const entries = Object.entries(v).filter(([, x]) => Math.abs(x) >= minAbs);
-  if (entries.length <= n) return Object.fromEntries(entries.map(([k, x]) => [k, round(x)]));
-  entries.sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
-  return Object.fromEntries(entries.slice(0, n).map(([k, x]) => [k, round(x)]));
+export function topN(v: Record<string, number>, n: number, minAbs = 1e-4): Dict<number> {
+  const entries = Object.entries(v).filter(([, x]) => Number.isFinite(x) && Math.abs(x) >= minAbs);
+  if (entries.length > n) entries.sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
+  const out = dict<number>();
+  for (const [k, x] of entries.slice(0, n)) out[k] = round(x);
+  return out;
+}
+
+/**
+ * Word-keyed maps come back from JSON as ordinary objects; rebuild them
+ * without a prototype and drop any value that isn't a finite number.
+ */
+function cleanMaps(m: UserModel): UserModel {
+  m.lt = numDict(m.lt);
+  m.st = numDict(m.st);
+  m.au = numDict(m.au);
+  const lbl = dict<string>();
+  for (const [k, v] of Object.entries(m.lbl ?? {})) if (typeof v === 'string') lbl[k] = v;
+  m.lbl = lbl;
+  const topics = dict<[number, number]>();
+  for (const [k, v] of Object.entries(m.topics ?? {})) {
+    if (Array.isArray(v) && v.length === 2 && v.every((x) => typeof x === 'number' && Number.isFinite(x) && x > 0)) topics[k] = [v[0], v[1]];
+  }
+  m.topics = topics;
+  for (const key of ['pos', 'neg', 'muteTopics', 'muteAuthors', 'kw', 'kwStems', 'fields'] as const) if (!Array.isArray(m[key])) (m as Record<string, unknown>)[key] = [];
+  if (!Number.isFinite(m.n)) m.n = 0;
+  if (!Number.isFinite(m.eng)) m.eng = 0.25;
+  if (!Number.isFinite(m.speed)) m.speed = 22;
+  return m;
 }
 function round(x: number) {
   return Math.round(x * 1e5) / 1e5;

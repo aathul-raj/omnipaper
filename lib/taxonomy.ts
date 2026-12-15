@@ -1,7 +1,8 @@
 /**
- * One taxonomy for every archive. Each source's native categories (arXiv
- * codes, bioRxiv/medRxiv subjects, OpenAlex subfields) are mapped onto these
- * topics; sources without categories are classified from their text.
+ * One taxonomy for every archive, from the sciences through the humanities.
+ * Each source's native categories (arXiv codes, bioRxiv/medRxiv subjects,
+ * OpenAlex subfields) are mapped onto these topics; broad categories and
+ * sources without categories are classified from their text.
  */
 import { stem, tokenize } from './text';
 
@@ -30,7 +31,14 @@ export const FIELDS: Field[] = [
   { id: 'econ', label: 'Economics & finance', blurb: 'Econometrics, theory, applied economics, finance' },
   { id: 'social', label: 'Psychology & social science', blurb: 'Psychology, cognition, sociology, education' },
   { id: 'earth', label: 'Earth & climate', blurb: 'Climate, geoscience, environment, space physics' },
+  { id: 'hist', label: 'History & archaeology', blurb: 'Ancient to modern history, classics, history of science' },
+  { id: 'lit', label: 'Literature & language', blurb: 'English and world literature, linguistics, writing' },
+  { id: 'phil', label: 'Philosophy & religion', blurb: 'Mind, ethics, political philosophy, theology' },
+  { id: 'arts', label: 'Arts & music', blurb: 'Art history, music, film and theatre, museums' },
 ];
+
+/** Fields of the humanities (the rest are sciences and social sciences). */
+export const HUMANITIES = new Set(['hist', 'lit', 'phil', 'arts']);
 
 export const TOPICS: Topic[] = [
   // Computer science
@@ -53,7 +61,7 @@ export const TOPICS: Topic[] = [
   { id: 'math.geo', field: 'math', label: 'Geometry & topology', arxiv: ['math.DG', 'math.GT', 'math.AT', 'math.GN', 'math.MG', 'math.SG'], oa: ['geometry and topology'], kw: ['manifold', 'topology', 'homology', 'curvature', 'knot', 'riemannian'] },
   { id: 'math.an', field: 'math', label: 'Analysis & PDE', arxiv: ['math.AP', 'math.CA', 'math.CV', 'math.FA', 'math.SP', 'math.OA', 'math.DS'], oa: ['analysis', 'applied mathematics'], kw: ['partial differential equation', 'operator', 'banach space', 'dynamical system', 'well-posedness', 'sobolev'] },
   { id: 'math.prob', field: 'math', label: 'Probability', arxiv: ['math.PR'], kw: ['stochastic', 'brownian motion', 'martingale', 'random walk', 'random matrix'] },
-  { id: 'math.comb', field: 'math', label: 'Combinatorics & logic', arxiv: ['math.CO', 'math.LO', 'math.HO', 'math.GM'], oa: ['discrete mathematics and combinatorics', 'logic'], kw: ['combinatorial', 'graph coloring', 'permutation', 'set theory', 'extremal'] },
+  { id: 'math.comb', field: 'math', label: 'Combinatorics & logic', arxiv: ['math.CO', 'math.LO', 'math.GM'], oa: ['discrete mathematics and combinatorics', 'logic'], kw: ['combinatorial', 'graph coloring', 'permutation', 'set theory', 'extremal'] },
   { id: 'math.opt', field: 'math', label: 'Optimization & control', arxiv: ['math.OC'], oa: ['control and optimization'], kw: ['optimization', 'convex', 'optimal control', 'convergence rate', 'nonconvex'] },
   { id: 'math.na', field: 'math', label: 'Numerical analysis', arxiv: ['math.NA', 'cs.NA'], oa: ['numerical analysis', 'computational mathematics'], kw: ['numerical', 'finite element', 'discretization', 'solver', 'error estimate'] },
   { id: 'math.mp', field: 'math', label: 'Mathematical physics', arxiv: ['math-ph', 'math.MP'], oa: ['mathematical physics'], kw: ['mathematical physics', 'hamiltonian', 'integrable', 'spectral'] },
@@ -69,7 +77,7 @@ export const TOPICS: Topic[] = [
   { id: 'phys.amo', field: 'phys', label: 'Atomic & molecular physics', arxiv: ['physics.atom-ph', 'physics.atm-clus'], kw: ['atomic', 'cold atoms', 'trapped ion', 'rydberg'] },
   { id: 'phys.flu', field: 'phys', label: 'Fluids & plasma', arxiv: ['physics.flu-dyn', 'physics.plasm-ph'], oa: ['fluid flow and transfer processes'], kw: ['turbulence', 'fluid', 'plasma', 'reynolds number', 'flow'] },
   { id: 'phys.nl', field: 'phys', label: 'Complex systems', arxiv: ['nlin', 'physics.soc-ph', 'physics.data-an'], oa: ['statistical and nonlinear physics'], kw: ['complex networks', 'chaos', 'nonlinear', 'synchronization', 'collective behavior'] },
-  { id: 'phys.app', field: 'phys', label: 'Applied physics', arxiv: ['physics.app-ph', 'physics.ins-det', 'physics.acc-ph', 'physics.comp-ph', 'physics.class-ph', 'physics.gen-ph', 'physics.ed-ph', 'physics.hist-ph', 'physics.pop-ph', 'physics.med-ph', 'physics'], oa: ['instrumentation', 'surfaces, coatings and films', 'radiation'], kw: ['device', 'detector', 'accelerator', 'simulation'] },
+  { id: 'phys.app', field: 'phys', label: 'Applied physics', arxiv: ['physics.app-ph', 'physics.ins-det', 'physics.acc-ph', 'physics.comp-ph', 'physics.class-ph', 'physics.gen-ph', 'physics.ed-ph', 'physics.pop-ph', 'physics.med-ph', 'physics'], oa: ['instrumentation', 'surfaces, coatings and films', 'radiation'], kw: ['device', 'detector', 'accelerator', 'simulation'] },
 
   // Astronomy
   { id: 'astro.co', field: 'astro', label: 'Cosmology', arxiv: ['astro-ph.CO'], kw: ['cosmological', 'dark energy', 'cosmic microwave background', 'large-scale structure', 'inflation'] },
@@ -133,7 +141,7 @@ export const TOPICS: Topic[] = [
 
   // Social science
   { id: 'social.psych', field: 'social', label: 'Psychology', oa: ['social psychology', 'clinical psychology', 'developmental and educational psychology', 'applied psychology', 'general psychology'], kw: ['participants', 'psychological', 'wellbeing', 'personality', 'emotion', 'mental health'] },
-  { id: 'social.cog', field: 'social', label: 'Cognitive science', oa: ['experimental and cognitive psychology', 'linguistics and language'], kw: ['cognitive', 'language acquisition', 'reasoning', 'categorization', 'memory'] },
+  { id: 'social.cog', field: 'social', label: 'Cognitive science', oa: ['experimental and cognitive psychology'], kw: ['cognitive', 'language acquisition', 'reasoning', 'categorization', 'memory'] },
   { id: 'social.soc', field: 'social', label: 'Sociology & politics', oa: ['sociology and political science', 'political science and international relations', 'demography', 'anthropology', 'law', 'communication'], kw: ['social', 'political', 'inequality', 'migration', 'democracy', 'voters', 'gender'] },
   { id: 'social.edu', field: 'social', label: 'Education', oa: ['education'], kw: ['students', 'teachers', 'education', 'learning outcomes', 'school', 'curriculum'] },
 
@@ -142,11 +150,37 @@ export const TOPICS: Topic[] = [
   { id: 'earth.geo', field: 'earth', label: 'Geoscience', arxiv: ['physics.geo-ph'], oa: ['geophysics', 'geology', 'geochemistry and petrology', 'earth-surface processes'], kw: ['seismic', 'earthquake', 'geological', 'mantle', 'sediment'] },
   { id: 'earth.env', field: 'earth', label: 'Environment & sustainability', oa: ['pollution', 'environmental engineering', 'ecology', 'water science and technology', 'waste management and disposal', 'environmental chemistry'], kw: ['environmental', 'pollution', 'sustainability', 'land use', 'carbon emissions', 'water quality'] },
   { id: 'earth.space', field: 'earth', label: 'Space physics', arxiv: ['physics.space-ph'], oa: ['space and planetary science'], kw: ['magnetosphere', 'ionosphere', 'solar wind', 'space weather'] },
+
+  // History & archaeology. OpenAlex files most of this under one "History"
+  // subfield, so the period is read from the text.
+  { id: 'hist.anc', field: 'hist', label: 'Ancient history, classics & archaeology', oa: ['classics', 'archeology (arts and humanities)', 'archeology'], kw: ['ancient', 'antiquity', 'roman', 'greek', 'archaeological', 'excavation', 'bronze age', 'iron age', 'neolithic', 'inscription', 'classical'] },
+  { id: 'hist.premod', field: 'hist', label: 'Medieval & early modern history', kw: ['medieval', 'middle ages', 'early modern', 'renaissance', 'manuscript', 'monastery', 'reformation', 'sixteenth century', 'seventeenth century', 'byzantine', 'ottoman'] },
+  { id: 'hist.mod', field: 'hist', label: 'Modern history', kw: ['nineteenth century', 'twentieth century', 'colonial', 'empire', 'revolution', 'world war', 'cold war', 'archives', 'historiography', 'nation', 'soviet'] },
+  { id: 'hist.sci', field: 'hist', label: 'History & philosophy of science', arxiv: ['physics.hist-ph', 'math.HO'], oa: ['history and philosophy of science'], kw: ['history of science', 'philosophy of science', 'history of medicine', 'scientific revolution', 'scientists', 'history of mathematics', 'epistemology of science'] },
+
+  // Literature & language
+  { id: 'lit.eng', field: 'lit', label: 'English & American literature', kw: ['shakespeare', 'shakespearean', 'victorian', 'elizabethan', 'english literature', 'american literature', 'english novel', 'american novel', 'british literature', 'irish', 'scottish', 'modernist', 'romantic', 'dickens', 'woolf', 'milton', 'chaucer', 'austen', 'joyce', 'faulkner', 'eliot', 'morrison'] },
+  { id: 'lit.world', field: 'lit', label: 'World & comparative literature', kw: ['comparative literature', 'world literature', 'postcolonial', 'russian', 'french', 'german', 'chinese', 'japanese', 'arabic', 'persian', 'latin american', 'african', 'spanish', 'myth', 'folklore', 'translation'] },
+  { id: 'lit.ling', field: 'lit', label: 'Linguistics', oa: ['language and linguistics', 'linguistics and language'], kw: ['syntax', 'semantics', 'phonology', 'morphology', 'pragmatics', 'corpus', 'discourse', 'dialect', 'grammar', 'sociolinguistic', 'lexical'] },
+  { id: 'lit.write', field: 'lit', label: 'Writing, rhetoric & language teaching', kw: ['writing', 'rhetoric', 'composition', 'second language', 'efl', 'esl', 'l2', 'learners', 'language learning', 'english language teaching', 'academic writing', 'language proficiency', 'corrective feedback', 'teachers', 'pedagogy', 'literacy'] },
+
+  // Philosophy & religion
+  { id: 'phil.mind', field: 'phil', label: 'Mind, knowledge & metaphysics', kw: ['consciousness', 'metaphysics', 'epistemology', 'philosophy of mind', 'knowledge', 'belief', 'free will', 'ontology', 'perception', 'reference'] },
+  { id: 'phil.ethics', field: 'phil', label: 'Ethics & political philosophy', kw: ['moral', 'ethics', 'ethical', 'justice', 'normative', 'virtue', 'rights', 'political philosophy', 'obligation', 'liberalism', 'responsibility'] },
+  { id: 'phil.hist', field: 'phil', label: 'History of philosophy', kw: ['kant', 'aristotle', 'plato', 'hegel', 'heidegger', 'nietzsche', 'descartes', 'hume', 'phenomenology', 'wittgenstein', 'spinoza', 'aquinas'] },
+  { id: 'phil.rel', field: 'phil', label: 'Religion & theology', oa: ['religious studies'], kw: ['religious', 'religion', 'theology', 'christian', 'islamic', 'buddhist', 'church', 'biblical', 'scripture', 'ritual', 'faith'] },
+
+  // Arts & music
+  { id: 'arts.visual', field: 'arts', label: 'Art history & visual culture', kw: ['painting', 'art history', 'artist', 'artwork', 'sculpture', 'exhibition', 'photography', 'iconography', 'visual culture', 'architecture'] },
+  { id: 'arts.music', field: 'arts', label: 'Music', oa: ['music'], kw: ['music', 'musical', 'composer', 'song', 'opera', 'musicology', 'performance practice', 'jazz', 'orchestra'] },
+  { id: 'arts.perf', field: 'arts', label: 'Film, media & performance', oa: ['cultural studies'], kw: ['film', 'cinema', 'theatre', 'theater', 'performance', 'dance', 'television', 'screen', 'media', 'popular culture'] },
+  { id: 'arts.heritage', field: 'arts', label: 'Museums & heritage', oa: ['museology', 'conservation'], kw: ['museum', 'heritage', 'conservation', 'curator', 'cultural heritage', 'collection', 'restoration', 'digital archive'] },
 ];
 
 export const DEFAULT_TOPIC: Record<string, string> = {
   cs: 'cs.ai', math: 'math.an', phys: 'phys.app', astro: 'astro.ga', stat: 'stat.me', eess: 'eess.sp',
   bio: 'bio.mol', neuro: 'neuro.sys', med: 'med.clin', chem: 'chem.syn', econ: 'econ.gn', social: 'social.psych', earth: 'earth.env',
+  hist: 'hist.mod', lit: 'lit.world', phil: 'phil.mind', arts: 'arts.visual',
 };
 
 export const TOPIC_BY_ID = new Map(TOPICS.map((t) => [t.id, t]));
@@ -210,7 +244,16 @@ export function topicFromOpenAlexSubfield(name: string | undefined | null): stri
 export const OPENALEX_FIELDS: Record<string, string> = {
   '17': 'cs', '26': 'math', '31': 'phys', '13': 'bio', '11': 'bio', '24': 'bio', '30': 'bio', '27': 'med', '29': 'med',
   '35': 'med', '36': 'med', '28': 'neuro', '16': 'chem', '25': 'chem', '21': 'chem', '20': 'econ', '32': 'social',
-  '33': 'social', '12': 'social', '19': 'earth', '23': 'earth', '22': 'eess', '15': 'chem', '18': 'econ', '14': 'econ',
+  '33': 'social', '12': 'hist', '19': 'earth', '23': 'earth', '22': 'eess', '15': 'chem', '18': 'econ', '14': 'econ',
+};
+
+// OpenAlex subfields that name a broad area rather than a topic: the field
+// they belong to and the topic to use when the text doesn't say.
+export const OPENALEX_SUBFIELD_FIELD: Record<string, [field: string, fallback: string]> = {
+  '1202': ['hist', 'hist.mod'], '1204': ['hist', 'hist.anc'], '1205': ['hist', 'hist.anc'], '1207': ['hist', 'hist.sci'],
+  '1208': ['lit', 'lit.world'], '1203': ['lit', 'lit.ling'], '3310': ['lit', 'lit.ling'],
+  '1211': ['phil', 'phil.mind'], '1212': ['phil', 'phil.rel'],
+  '1213': ['arts', 'arts.visual'], '1210': ['arts', 'arts.music'], '1209': ['arts', 'arts.heritage'], '1206': ['arts', 'arts.heritage'], '3316': ['arts', 'arts.perf'],
 };
 
 // ---- Text classifier for sources without categories ----------------------
@@ -235,7 +278,7 @@ function buildIndex(): KwIndex {
  * Picks one or two topics from the text. `hintFields` narrows the search to
  * fields the source is known to cover.
  */
-export function classifyText(title: string, abstract: string, hintFields?: string[]): string[] {
+export function classifyText(title: string, abstract: string, hintFields?: string[], fallback?: string): string[] {
   kwIndex ??= buildIndex();
   const tset = new Set<string>();
   const aset = new Set<string>();
@@ -264,6 +307,7 @@ export function classifyText(title: string, abstract: string, hintFields?: strin
   }
   scores.sort((a, b) => b[1] - a[1]);
   if (!scores.length || scores[0][1] < 2) {
+    if (fallback) return [fallback];
     const f = hintFields?.[0];
     return f ? [DEFAULT_TOPIC[f]] : [];
   }

@@ -62,7 +62,8 @@ async function semanticClusters(ctx: Context): Promise<number[]> {
   const sem = await loadSemantic().catch(() => null);
   if (!sem) return [];
   const out = new Set<number>();
-  if (ctx.userEmb) nearestClusters(ctx.userEmb, sem.centroids, 4).forEach((c) => out.add(c));
+  // Retrieval per interest, with more room for the larger ones.
+  for (const it of ctx.interests) nearestClusters(it.v, sem.centroids, it.w >= 0.3 ? 3 : it.w >= 0.12 ? 2 : 1).forEach((c) => out.add(c));
   for (const q of ctx.pos.slice(0, 8)) if (q.f.emb) out.add(nearestClusters(q.f.emb, sem.centroids, 1)[0]);
   return [...out];
 }
@@ -120,7 +121,10 @@ async function candidates(userId: number, m: UserModel, ctx: Context, exclude: n
          JOIN impressions other ON other.user_id = peer.user_id AND other.reward > 0.5 AND other.paper_id <> mine.paper_id
         WHERE NOT EXISTS (SELECT 1 FROM impressions s WHERE s.user_id = $1 AND s.paper_id = other.paper_id)
           AND NOT (other.paper_id = ANY($2::int[]))
-        GROUP BY other.paper_id ORDER BY score DESC LIMIT 100`,
+        GROUP BY other.paper_id
+        -- At least three other readers, so a suggestion can't reveal what one person read.
+        HAVING count(DISTINCT peer.user_id) >= 3
+        ORDER BY score DESC LIMIT 100`,
       [userId, exclude],
     );
     for (const r of cfRows) {
@@ -257,6 +261,12 @@ export async function rankFeed(user: SessionUser, opts: { exclude: number[]; rec
   const perTopic = new Map<string, number>();
   const perField = new Map<string, number>();
   const anchorOf = (c: Scored) => (c.d.nearPosId && (c.d.nearStrength ?? 0) >= 0.45 ? c.d.nearPosId : 0);
+  // Repeated-author decay (as in X's ranking): a second paper from the same
+  // first or last author in a batch, or just seen, needs to be that much better.
+  const perAuthor = new Map<string, number>();
+  const authorKeys = (f: PaperFeat) => [...new Set([f.authors[0], f.authors[f.authors.length - 1]].filter(Boolean).map((a) => a.toLowerCase()))];
+  for (const r of recentF) for (const a of authorKeys(r)) perAuthor.set(a, (perAuthor.get(a) ?? 0) + 0.5);
+  const sameAuthor = (c: Scored) => Math.max(0, ...authorKeys(c.f).map((a) => perAuthor.get(a) ?? 0));
   const fieldRoom = (c: Scored) => {
     const fl = fieldOf(c.f, fields);
     return (perField.get(fl) ?? 0) < (fl === 'outside' ? q.outsideCap : q.fieldCap);
@@ -268,6 +278,7 @@ export async function rankFeed(user: SessionUser, opts: { exclude: number[]; rec
     if (c.f.topics[0]) perTopic.set(c.f.topics[0], (perTopic.get(c.f.topics[0]) ?? 0) + sign);
     const fl = fieldOf(c.f, fields);
     perField.set(fl, (perField.get(fl) ?? 0) + sign);
+    for (const a of authorKeys(c.f)) perAuthor.set(a, (perAuthor.get(a) ?? 0) + sign);
   };
   const recentTopic = new Map<string, number>();
   for (const r of recentF) if (r.topics[0]) recentTopic.set(r.topics[0], (recentTopic.get(r.topics[0]) ?? 0) + 0.5);
@@ -287,7 +298,7 @@ export async function rankFeed(user: SessionUser, opts: { exclude: number[]; rec
         const anchor = anchorOf(c);
         const sameAnchor = anchor ? perAnchor.get(anchor) ?? 0 : 0;
         const sameTopic = Math.max(0, (perTopic.get(c.f.topics[0] ?? '') ?? 0) + (recentTopic.get(c.f.topics[0] ?? '') ?? 0) - 2);
-        const v = c.zn - lambda * maxSim - q.anchorPenalty * sameAnchor - 0.15 * sameTopic;
+        const v = c.zn - lambda * maxSim - q.anchorPenalty * sameAnchor - 0.15 * sameTopic - 0.35 * sameAuthor(c);
         if (v > bv) [bv, bi] = [v, i];
       }
       if (bi >= 0) break;
@@ -359,7 +370,7 @@ function signalsText(card: PaperCard): string {
   const parts: string[] = [];
   if (card.hf >= 3) parts.push(`${card.hf} upvotes on Hugging Face`);
   if (card.hn >= 5) parts.push(`${card.hn} points on Hacker News`);
-  if (card.saves >= 2) parts.push(`saved by ${card.saves} readers here`);
+  if (card.saves >= 3) parts.push(`saved by ${card.saves} readers here`);
   if (card.citations >= 3) parts.push(`${card.citations} citations already`);
   return parts.slice(0, 2).join(', ');
 }
@@ -402,7 +413,7 @@ function explain(
   const sig = signalsText(card);
   if (sig && c.x[9] > 0.3) options.push({ v: contrib[9] + 0.15, reason: `Drawing attention: ${sig}.` });
   if (c.x[11] > 0.2) options.push({ v: contrib[11], reason: 'Saved by readers whose shelves overlap with yours.' });
-  if (c.x[15] > 0.8) options.push({ v: contrib[15], reason: 'Close to the centre of what you’ve been reading.' });
+  if (c.x[15] > 0.8) options.push({ v: contrib[15], reason: 'Close to one of the areas you keep coming back to.' });
   if (topic && c.x[5] > 0.2) options.push({ v: contrib[5], reason: `From ${topic.toLowerCase()}, one of your topics.` });
   const fl = c.d.topic ? topicField(c.d.topic) : card.topics[0] ? topicField(card.topics[0]) : undefined;
   if (topic && fl && m.fields.includes(fl)) {

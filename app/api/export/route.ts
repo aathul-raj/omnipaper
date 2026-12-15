@@ -17,7 +17,8 @@ export async function GET(req: Request) {
     entries = (await getCards([paper], user.id)).map(toBibtex);
     name = `omnipaper-${paper}`;
   } else {
-    const v = url.searchParams.get('view') ?? 'all';
+    const raw = url.searchParams.get('view') ?? 'all';
+    const v = /^(all|unread|unfiled|\d{1,10})$/.test(raw) ? raw : 'all';
     const view: LibraryView =
       v === 'unread' ? { kind: 'unread' } : v === 'unfiled' ? { kind: 'unfiled' } : /^\d+$/.test(v) ? { kind: 'group', id: Number(v) } : { kind: 'all' };
     entries = (await savedPapers(user.id, view)).map(toBibtex);

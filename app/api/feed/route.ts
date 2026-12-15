@@ -11,7 +11,7 @@ function ids(s: string | null): number[] {
 }
 
 export async function GET(req: Request) {
-  const user = await apiUser(req);
+  const user = await apiUser(req, 'feed');
   if (user instanceof Response) return user;
   const url = new URL(req.url);
   const exclude = ids(url.searchParams.get('exclude'));

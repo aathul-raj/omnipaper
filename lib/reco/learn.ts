@@ -6,7 +6,8 @@
  *   2. the reader's interest profiles, topic posteriors and author affinities;
  *   3. impression records (so papers are not shown twice) and paper counters.
  */
-import { query } from '../db';
+import { query, toNum } from '../db';
+import { dict } from '../dict';
 import { queryTerms, surfaceLabels } from '../text';
 import { buildContext, dotW, featurize, loadPaperFeats, sessionDecay } from './features';
 import {
@@ -86,6 +87,9 @@ function outcome(e: LearnEvent, m: UserModel): Outcome {
   }
 }
 
+/** How many updates one reader may make to the shared ranking weights per day. */
+const GLOBAL_DAILY_CAP = 300;
+
 export async function applyEvents(userId: number, events: LearnEvent[], settings?: UserSettings): Promise<void> {
   if (!events.length) return;
   const m = await loadModel(userId, settings);
@@ -109,6 +113,21 @@ export async function applyEvents(userId: number, events: LearnEvent[], settings
     for (const r of dfs) generality.set(r.term, clamp((Number(r.df) - 1) / 5, 0, 1));
   }
   const ctx = await buildContext(m, { sample: false });
+
+  // What this reader had already done with each paper. A signal counts towards
+  // the shared ranking weights and the public counters only the first time,
+  // so replaying events can't push a paper up or skew everyone's ranking.
+  const flagsNow = new Map<number, number>();
+  if (paperIds.length) {
+    const prior = await query<{ paper_id: number; flags: number }>(
+      `SELECT paper_id, flags FROM impressions WHERE user_id = $1 AND paper_id = ANY($2::int[])`,
+      [userId, paperIds],
+    );
+    for (const r of prior) flagsNow.set(r.paper_id, toNum(r.flags));
+  }
+  const today = new Date().toISOString().slice(0, 10);
+  if (m.gDay !== today) [m.gDay, m.gN] = [today, 0];
+  const repeat = new Set<string>();
 
   // Bring the session profile up to date before adding to it.
   const decay = sessionDecay(m);
@@ -136,10 +155,20 @@ export async function applyEvents(userId: number, events: LearnEvent[], settings
     }
     const p = e.p ? feats.get(e.p) : undefined;
     if (!p) continue;
+    // One request can't repeat the same action on the same paper.
+    if (e.t !== 'view') {
+      const key = `${e.t}:${p.id}`;
+      if (repeat.has(key)) continue;
+      repeat.add(key);
+    }
     const o = outcome(e, m);
+    const before = flagsNow.get(p.id) ?? 0;
+    const mark = e.t === 'view' ? FLAG.viewed : o.flag;
+    const firstTime = mark !== 0 && (before & mark) === 0;
 
     // 1) Ranker update (features from the model as it stood before this event).
     if (o.label !== null && o.weight > 0) {
+      const shared = firstTime && (m.gN ?? 0) < GLOBAL_DAILY_CAP;
       const { x } = featurize(p, ctx);
       const w = weights(m, global);
       const pr = sigmoid(dotW(w, x));
@@ -148,11 +177,14 @@ export async function applyEvents(userId: number, events: LearnEvent[], settings
       const lrG = 0.01 / Math.sqrt(1 + global.n / 2000);
       for (let k = 0; k < D; k++) {
         m.w[k] = clamp(m.w[k] - lrU * (grad * x[k] + 0.01 * m.w[k]), -4, 4);
-        global.w[k] = clamp(global.w[k] - lrG * grad * x[k], -3, 3);
+        if (shared) global.w[k] = clamp(global.w[k] - lrG * grad * x[k], -3, 3);
       }
       m.n += 1;
-      global.n += 1;
-      globalTouched = true;
+      if (shared) {
+        global.n += 1;
+        m.gN = (m.gN ?? 0) + 1;
+        globalTouched = true;
+      }
     }
 
     // 2) Profile updates.
@@ -217,7 +249,11 @@ export async function applyEvents(userId: number, events: LearnEvent[], settings
     cur.clear |= cleared;
     cur.flags &= ~cleared;
     imp.set(p.id, cur);
-    if (o.counter && o.delta) counters.push({ id: p.id, col: o.counter, delta: o.delta });
+    flagsNow.set(p.id, (before | o.flag | (e.t === 'view' ? FLAG.viewed : 0)) & ~cleared);
+    // Counters move once per reader: up when a flag is first set, down only
+    // when one that was set is cleared.
+    const counted = o.delta && o.delta > 0 ? firstTime : (e.t === 'unsave' && (before & FLAG.saved) !== 0) || (e.t === 'undismiss' && (before & FLAG.dismissed) !== 0);
+    if (o.counter && o.delta && counted) counters.push({ id: p.id, col: o.counter, delta: o.delta });
     if (o.log) logs.push({ p: p.id, k: e.t, v: o.r });
   }
 
@@ -226,7 +262,7 @@ export async function applyEvents(userId: number, events: LearnEvent[], settings
   m.st = topN(m.st, 160);
   m.au = topN(m.au, 250, 0.01);
   const keep = new Set([...Object.keys(m.lt), ...Object.keys(m.st), ...m.kwStems]);
-  m.lbl = Object.fromEntries(Object.entries(m.lbl).filter(([k]) => keep.has(k)));
+  m.lbl = dict(Object.fromEntries(Object.entries(m.lbl).filter(([k]) => keep.has(k))));
 
   const writes: Promise<unknown>[] = [saveModel(userId, m)];
   if (imp.size) {

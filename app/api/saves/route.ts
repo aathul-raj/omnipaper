@@ -12,6 +12,8 @@ async function body(req: Request): Promise<Record<string, unknown>> {
   }
 }
 
+const SURFACES = new Set(['feed', 'trending', 'search', 'library', 'reader', 'paper']);
+
 function pid(v: unknown): number | null {
   const n = Number(v);
   return Number.isInteger(n) && n > 0 ? n : null;
@@ -40,7 +42,7 @@ export async function POST(req: Request) {
      ON CONFLICT DO NOTHING RETURNING paper_id`,
     [user.id, paperId],
   );
-  if (inserted.length) await applyEvents(user.id, [{ t: 'save', p: paperId, s: String(b.surface ?? '') }], user.settings);
+  if (inserted.length) await applyEvents(user.id, [{ t: 'save', p: paperId, s: SURFACES.has(String(b.surface)) ? String(b.surface) : undefined }], user.settings);
   return Response.json(await state(user.id, paperId));
 }
 

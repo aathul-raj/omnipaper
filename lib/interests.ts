@@ -4,7 +4,7 @@ import { FIELD_BY_ID, TOPIC_BY_ID } from './taxonomy';
 export type InterestInput = { fields: string[]; topics: string[]; keywords: string[] };
 
 export function sanitizeInterests(input: InterestInput): Required<Pick<UserSettings, 'fields' | 'topics' | 'keywords'>> {
-  const fields = [...new Set((input.fields ?? []).filter((f) => FIELD_BY_ID.has(f)))].slice(0, 13);
+  const fields = [...new Set((input.fields ?? []).filter((f) => FIELD_BY_ID.has(f)))].slice(0, 24);
   const topics = [...new Set((input.topics ?? []).filter((t) => TOPIC_BY_ID.has(t)))].slice(0, 80);
   // Topics imply their fields.
   for (const t of topics) {

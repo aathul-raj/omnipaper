@@ -49,7 +49,7 @@ export function KeywordInput({ value, onChange }: { value: string; onChange: (v:
       <input
         id="keywords"
         className="input"
-        placeholder="e.g. diffusion models, CRISPR screens, dark matter"
+        placeholder="e.g. diffusion models, Victorian novels, dark matter"
         value={value}
         onChange={(e) => onChange(e.target.value)}
         maxLength={600}

@@ -228,7 +228,7 @@ export function termVector(doc: DocTerms, idf: (stem: string) => number): { term
   scored.sort((x, y) => y[1] - x[1]);
   const top = scored.slice(0, MAX_TERMS);
   const norm = Math.sqrt(top.reduce((s, [, w]) => s + w * w, 0)) || 1;
-  const terms: TermVector = {};
+  const terms: TermVector = Object.create(null);
   for (const [k, w] of top) terms[k] = Math.round((w / norm) * 10000) / 10000;
   return { terms, keys: top.slice(0, MAX_KEYS).map(([k]) => k) };
 }
@@ -281,8 +281,10 @@ export function dot(a: TermVector, b: TermVector): number {
   let s = 0;
   const [small, large] = Object.keys(a).length < Object.keys(b).length ? [a, b] : [b, a];
   for (const k in small) {
+    // Own keys only: "constructor" is a word in some abstracts.
+    if (!Object.prototype.hasOwnProperty.call(large, k)) continue;
     const y = large[k];
-    if (y !== undefined) s += small[k] * y;
+    if (typeof y === 'number') s += small[k] * y;
   }
   return s;
 }
@@ -292,4 +294,41 @@ export function cosine(a: TermVector, b: TermVector, na?: number, nb?: number): 
   if (d === 0) return 0;
   const x = (na ?? norm(a)) * (nb ?? norm(b));
   return x > 0 ? d / x : 0;
+}
+
+// ---- Language check ----------------------------------------------------------------
+
+const EN_STOP = new Set(
+  'the of and to in a is that for this with as on by are from which be an it we its was were at or not their these between has have into how also can but than such more our his her they been through about within both its'.split(' '),
+);
+
+/**
+ * Whether text reads as English: mostly Latin letters, and common English
+ * function words make up a normal share of the words. Metadata "language"
+ * fields are often wrong for journal articles.
+ */
+export function looksEnglish(text: string): boolean {
+  const letters = text.match(/\p{L}/gu) ?? [];
+  if (letters.length < 30) return false;
+  let latin = 0;
+  for (const c of letters) if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) latin++;
+  if (latin / letters.length < 0.9) return false;
+  const words = text.toLowerCase().match(/[a-z]+/g) ?? [];
+  let stop = 0;
+  for (const w of words) if (EN_STOP.has(w)) stop++;
+  return words.length >= 8 && stop / words.length >= 0.14;
+}
+
+// Function words of the languages that most often arrive mislabelled as English.
+const FOREIGN = new Set(
+  'de del los las y en con para por una uno da do dos das em um uma ao na no und der die das den dem des für von zu mit ist les du et au aux pour sur dans est une della dei nella'.split(' '),
+);
+
+/** An English title and abstract (bilingual records with a foreign title are skipped). */
+export function isEnglishRecord(title: string, abstract: string): boolean {
+  const tw = title.toLowerCase().match(/\p{L}+/gu) ?? [];
+  let foreign = 0;
+  for (const w of tw) if (FOREIGN.has(w)) foreign++;
+  if (foreign >= 2 && foreign / Math.max(1, tw.length) >= 0.12) return false;
+  return looksEnglish(`${title}. ${abstract}`);
 }

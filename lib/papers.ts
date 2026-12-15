@@ -1,4 +1,5 @@
 /** Read-side queries that turn paper ids into display cards. */
+import { safeHttpUrl } from './url';
 import { asJson, query, queryOne, toDate, toNum } from './db';
 import { texToHtml } from './tex';
 
@@ -52,14 +53,15 @@ export function rowToCard(r: CardRow): PaperCard {
     source: r.source,
     venue: r.venue,
     topics: r.topics ?? [],
-    url: r.url,
-    pdfUrl: r.pdf_url,
+    url: safeHttpUrl(r.url) ?? (r.doi ? `https://doi.org/${r.doi}` : `/paper/${r.id}`),
+    pdfUrl: safeHttpUrl(r.pdf_url),
     doi: r.doi,
     arxivId: r.arxiv_id,
     hf: toNum(r.hf_upvotes),
     hn: toNum(r.hn_points),
     hnc: toNum(r.hn_comments),
-    saves: toNum(r.saves),
+    // Small counts could single out one other reader's library, so they aren't shown.
+    saves: toNum(r.saves) >= 3 ? toNum(r.saves) : 0,
     citations: toNum(r.citations),
     trend: toNum(r.trend_score),
     saved: Boolean(r.saved),
@@ -124,9 +126,9 @@ export async function relatedPapers(id: number, userId: number | null, limit = 6
      UNION
      SELECT o.paper_id FROM impressions a
        JOIN impressions o ON o.user_id = a.user_id AND o.paper_id <> a.paper_id AND (o.flags & 16) <> 0
-      WHERE a.paper_id = $1 AND (a.flags & 16) <> 0
-      GROUP BY o.paper_id HAVING count(*) >= 2`,
-    [id, keys],
+      WHERE a.paper_id = $1 AND (a.flags & 16) <> 0 AND a.user_id <> $3
+      GROUP BY o.paper_id HAVING count(DISTINCT a.user_id) >= 3`,
+    [id, keys, userId ?? 0],
   );
   const ids = rows.map((r) => r.id);
   if (!ids.length) return [];

@@ -17,7 +17,13 @@ const CLUSTERS = 96;
 const TRAIN_DOCS = 10_000;
 const MIN_DOCS = 300;
 
-export type SemState = { version: number; dim: number; docs: number; trainedAt: number; centroids: string[] };
+export type SemState = { version: number; dim: number; docs: number; trainedAt: number; centroids: string[]; recipe?: number };
+
+/**
+ * Bumped when the corpus changes in kind, so the space is retrained to learn
+ * the new vocabulary. 2: the humanities joined the index.
+ */
+const RECIPE = 2;
 export type Semantic = { version: number; centroids: Float32Array[] };
 
 const g = globalThis as unknown as { __opSem?: { at: number; val: Semantic | null } };
@@ -179,7 +185,7 @@ async function train(ctx: JobContext): Promise<{ note: string; trained?: SemStat
       [JSON.stringify(chunk)],
     );
   }
-  const st: SemState = { version, dim: SEM_DIM, docs: docs.length, trainedAt: Date.now(), centroids: centroids.map(packVec) };
+  const st: SemState = { version, dim: SEM_DIM, docs: docs.length, trainedAt: Date.now(), centroids: centroids.map(packVec), recipe: RECIPE };
   await query(
     `INSERT INTO app_state (key, value) VALUES ('semantic', $1::jsonb)
      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
@@ -195,7 +201,12 @@ export async function runSemantic(ctx: JobContext): Promise<JobResult> {
   const st = asJson<Partial<SemState>>(row?.value, {});
   const ageDays = st.trainedAt ? (Date.now() - st.trainedAt) / 86400_000 : Infinity;
   const grown = st.docs ? Math.min(total, TRAIN_DOCS) / st.docs : Infinity;
-  const needTrain = !st.version || (grown >= 1.5 && ageDays >= 1) || ageDays >= 21;
+  // A new kind of paper retrains the space once there are enough of them to learn from.
+  const newKind =
+    st.version && st.recipe !== RECIPE
+      ? toNum((await queryOne<{ n: number }>(`SELECT count(*)::int AS n FROM papers WHERE split_part(topics[1], '.', 1) IN ('hist', 'lit', 'phil', 'arts')`))?.n) >= 300
+      : false;
+  const needTrain = !st.version || newKind || (grown >= 1.5 && ageDays >= 1) || ageDays >= 21;
 
   let vecs: Map<string, Float32Array> | undefined;
   const notes: string[] = [];

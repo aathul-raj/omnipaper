@@ -1,4 +1,5 @@
-import { asJson, query, toDate, toNum } from '../db';
+import { query, toDate, toNum } from '../db';
+import { has, numDict } from '../dict';
 import { topicField } from '../taxonomy';
 import { cosine, norm, type TermVector } from '../text';
 import { dotVec, unpackVec } from './lsa';
@@ -35,7 +36,7 @@ export async function loadPaperFeats(ids: number[]): Promise<Map<number, PaperFe
   );
   const sem = await loadSemantic().catch(() => null);
   for (const r of rows) {
-    const terms = asJson<TermVector>(r.terms, {});
+    const terms: TermVector = numDict(typeof r.terms === 'string' ? JSON.parse(r.terms) : r.terms);
     out.set(r.id, {
       id: r.id,
       topics: r.topics ?? [],
@@ -67,31 +68,67 @@ export type Context = {
   muteAuthors: Set<string>;
   topicSample: Map<string, number> | null; // Thompson samples (ranking) or null (posterior means)
   now: number;
-  /** The reader's taste in the semantic space: recency-weighted loved papers minus dismissed ones. */
-  userEmb: Float32Array | null;
+  /** The reader's distinct interests in the semantic space (see interestsOf). */
+  interests: Interest[];
 };
 
-const KIND_WEIGHT: Record<number, number> = { 1: 1, 2: 0.8, 3: 0.75, 4: 0.85 };
+/** One of a reader's interests: a normalised centre and its share of what they engaged with. */
+export type Interest = { v: Float32Array; w: number; n: number };
 
-function tasteVector(pos: { kind: number; f: PaperFeat }[], neg: { f: PaperFeat }[]): Float32Array | null {
-  let out: Float32Array | null = null;
-  pos.forEach((q, i) => {
-    if (!q.f.emb) return;
-    out ??= new Float32Array(q.f.emb.length);
-    const w = (KIND_WEIGHT[q.kind] ?? 0.75) * Math.pow(0.95, i);
-    for (let d = 0; d < out.length; d++) out[d] += w * q.f.emb[d];
-  });
-  if (!out) return null;
-  const o: Float32Array = out;
-  const negs = neg.filter((q) => q.f.emb);
-  for (const q of negs) for (let d = 0; d < o.length; d++) o[d] -= (0.35 / negs.length) * q.f.emb![d];
-  let n = 0;
-  for (let d = 0; d < o.length; d++) n += o[d] * o[d];
-  n = Math.sqrt(n);
-  if (!n) return null;
-  for (let d = 0; d < o.length; d++) o[d] /= n;
-  return o;
+/**
+ * Multi-interest modelling (as in MIND, ComiRec and SPARC): the papers a
+ * reader loved are grouped by closeness in the semantic space, and each group
+ * becomes one interest. A single average vector would sit between unrelated
+ * interests (say, exoplanets and medieval history) and be close to neither.
+ * Groups form greedily around the most recent, strongest anchors, then a few
+ * rounds of spherical k-means settle them.
+ */
+function interestsOf(pos: { kind: number; f: PaperFeat }[]): Interest[] {
+  const items = pos.flatMap((q, i) => (q.f.emb ? [{ e: q.f.emb, w: (KIND_WEIGHT[q.kind] ?? 0.75) * Math.pow(0.95, i) }] : []));
+  if (!items.length) return [];
+  const SAME = 0.42;
+  const MAX = 6;
+  let cents: Float32Array[] = [];
+  for (const it of items) {
+    let best = -Infinity;
+    for (const c of cents) best = Math.max(best, dotVec(it.e, c));
+    if (!cents.length || (best < SAME && cents.length < MAX)) cents.push(Float32Array.from(it.e));
+  }
+  let weights: number[] = [];
+  let counts: number[] = [];
+  for (let round = 0; round < 3; round++) {
+    const sums = cents.map((c) => new Float32Array(c.length));
+    weights = cents.map(() => 0);
+    counts = cents.map(() => 0);
+    for (const it of items) {
+      let k = 0;
+      let best = -Infinity;
+      cents.forEach((c, j) => {
+        const s = dotVec(it.e, c);
+        if (s > best) [best, k] = [s, j];
+      });
+      weights[k] += it.w;
+      counts[k] += 1;
+      for (let d = 0; d < it.e.length; d++) sums[k][d] += it.w * it.e[d];
+    }
+    const keep = cents.map((_, k) => weights[k] > 0);
+    cents = sums.filter((_, k) => keep[k]).map(unit);
+    weights = weights.filter((_, k) => keep[k]);
+    counts = counts.filter((_, k) => keep[k]);
+  }
+  const total = weights.reduce((a, b) => a + b, 0) || 1;
+  return cents.map((v, k) => ({ v, w: weights[k] / total, n: counts[k] })).sort((a, b) => b.w - a.w);
 }
+
+function unit(v: Float32Array): Float32Array {
+  let n = 0;
+  for (let d = 0; d < v.length; d++) n += v[d] * v[d];
+  n = Math.sqrt(n) || 1;
+  for (let d = 0; d < v.length; d++) v[d] /= n;
+  return v;
+}
+
+const KIND_WEIGHT: Record<number, number> = { 1: 1, 2: 0.8, 3: 0.75, 4: 0.85 };
 
 /** LSA cosine → feature scale: unrelated ≈ -0.3, same topic ≈ 0, close neighbour ≈ 1. */
 const semScale = (c: number) => clamp((c - 0.2) / 0.4, -0.5, 1.5);
@@ -116,7 +153,7 @@ export async function buildContext(m: UserModel, opts: { sample: boolean; cf?: M
     stDecay: decay,
     pos,
     neg,
-    userEmb: tasteVector(pos, neg),
+    interests: interestsOf(pos),
     cf: opts.cf ?? new Map(),
     kw: new Set(m.kwStems),
     muteAuthors: new Set(m.muteAuthors.map((a) => a.toLowerCase())),
@@ -160,12 +197,12 @@ export function featurize(p: PaperFeat, ctx: Context): { x: number[]; d: Detail 
   let ds = 0;
   for (const k in p.terms) {
     const w = p.terms[k];
-    const a = m.lt[k];
+    const a = has(m.lt, k) ? m.lt[k] : undefined;
     if (a !== undefined) {
       dl += a * w;
       if (a * w > best) [best, d.topTerm] = [a * w, k];
     }
-    const s = m.st[k];
+    const s = has(m.st, k) ? m.st[k] : undefined;
     if (s !== undefined) {
       const sv = s * ctx.stDecay;
       ds += sv * w;
@@ -193,7 +230,10 @@ export function featurize(p: PaperFeat, ctx: Context): { x: number[]; d: Detail 
   }
   x[3] = clamp(np / 0.3, 0, 1.5);
   x[14] = p.emb && sp > -1 ? sp : 0;
-  x[15] = p.emb && ctx.userEmb ? semScale(dotVec(p.emb, ctx.userEmb)) : 0;
+  // Closeness to the nearest of the reader's interests; small interests count a little less.
+  let si = -Infinity;
+  if (p.emb) for (const it of ctx.interests) si = Math.max(si, dotVec(p.emb, it.v) - 0.06 * (1 - it.w));
+  x[15] = si > -Infinity ? semScale(si) : 0;
   d.nearStrength = best3;
   let nn = 0;
   for (const q of ctx.neg) {
@@ -213,7 +253,7 @@ export function featurize(p: PaperFeat, ctx: Context): { x: number[]; d: Detail 
   let au = 0;
   let bestAu = 0;
   for (const a of p.authors) {
-    const v = m.au[a] ?? 0;
+    const v = has(m.au, a) ? m.au[a] : 0;
     au += v;
     if (v > bestAu) [bestAu, d.author] = [v, a];
   }
@@ -221,7 +261,7 @@ export function featurize(p: PaperFeat, ctx: Context): { x: number[]; d: Detail 
 
   let kwHits = 0;
   for (const k of ctx.kw) {
-    if (p.terms[k] !== undefined) {
+    if (has(p.terms, k)) {
       kwHits++;
       d.keyword = k;
     }

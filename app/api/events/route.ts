@@ -7,7 +7,7 @@ const CLIENT_KINDS = new Set(['view', 'expand', 'open', 'read', 'pdf', 'revisit'
 const SURFACES = new Set(['feed', 'trending', 'search', 'library', 'reader', 'paper']);
 
 export async function POST(req: Request) {
-  const user = await apiUser(req);
+  const user = await apiUser(req, 'events');
   if (user instanceof Response) return user;
   let body: { events?: unknown };
   try {

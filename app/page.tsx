@@ -61,7 +61,7 @@ export default async function Home() {
             The literature, <em>one abstract</em> at a time.
           </h1>
           <p className="lede">
-            New papers from arXiv, bioRxiv, medRxiv, OSF Preprints, Europe PMC and OpenAlex, one abstract to a screen. Keep what you mean to read,
+            New papers from the sciences to the humanities, from arXiv, bioRxiv, medRxiv, OSF Preprints, Europe PMC and OpenAlex, one abstract to a screen. Keep what you mean to read,
             pass on what you don’t, and the ordering adapts to how long each abstract holds your attention.
           </p>
           <div className="cover-cta">
@@ -113,7 +113,7 @@ export default async function Home() {
           <h3>Where papers come from</h3>
           <p>
             arXiv’s daily announcements; bioRxiv and medRxiv; PsyArXiv, SocArXiv and EdArXiv; other preprint servers and well-cited open-access
-            articles via Europe PMC and OpenAlex. Trending also draws on Hugging Face and Hacker News.
+            articles via Europe PMC and OpenAlex, including history, literature and language, philosophy and religion, and the arts. Trending also draws on Hugging Face and Hacker News.
           </p>
         </div>
         <div>

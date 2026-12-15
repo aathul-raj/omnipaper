@@ -160,6 +160,32 @@ const MIGRATIONS: { version: number; statements: string[] }[] = [
       )`,
     ],
   },
+  {
+    // Request rate limits (see lib/ratelimit.ts).
+    version: 3,
+    statements: [
+      `CREATE TABLE IF NOT EXISTS rate_hits (
+        key text NOT NULL,
+        win bigint NOT NULL,
+        n int NOT NULL DEFAULT 0,
+        at timestamptz NOT NULL DEFAULT now(),
+        PRIMARY KEY (key, win)
+      )`,
+      `CREATE INDEX IF NOT EXISTS rate_hits_at_idx ON rate_hits (at)`,
+      // Failed sign-ins were keyed by raw IP address; they're now keyed by a
+      // keyed hash of it, so the old rows go.
+      `DELETE FROM auth_failures WHERE key LIKE 'ip:%' OR key LIKE 'signup:%'`,
+      // Humanities: arXiv's history-and-philosophy categories now have a home.
+      `UPDATE papers SET topics = array_prepend('hist.sci', array_remove(array_remove(topics, 'phys.app'), 'math.comb'))
+        WHERE source = 'arxiv' AND raw_categories[1] IN ('physics.hist-ph', 'math.HO') AND NOT ('hist.sci' = ANY(topics))`,
+      // OpenAlex records whose title is plainly not English (the language
+      // metadata was wrong); unsaved ones only.
+      `DELETE FROM papers p WHERE p.source = 'openalex'
+         AND (p.title ~ '[А-Яа-яЁё]' OR (SELECT count(*) FROM regexp_split_to_table(lower(p.title), '[^[:alpha:]]+') w
+               WHERE w IN ('de','del','los','las','y','en','con','para','por','da','do','dos','das','em','um','uma','und','der','die','das','für','von','mit','les','du','et','pour','dans','della','dei')) >= 3)
+         AND NOT EXISTS (SELECT 1 FROM saves s WHERE s.paper_id = p.id)`,
+    ],
+  },
 ];
 
 export const LATEST_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;

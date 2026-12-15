@@ -13,7 +13,8 @@ export async function muteTopic(userId: number, settings: UserSettings, topic: s
 export async function muteAuthor(userId: number, settings: UserSettings, author: string, on: boolean) {
   const m = await loadModel(userId, settings);
   const key = author.trim().slice(0, 120);
-  m.muteAuthors = on ? [...new Set([...m.muteAuthors, key])] : m.muteAuthors.filter((a) => a !== key);
+  if (!key) return;
+  m.muteAuthors = on ? [...new Set([...m.muteAuthors, key])].slice(-300) : m.muteAuthors.filter((a) => a !== key);
   if (on) m.au[key] = Math.min(m.au[key] ?? 0, -1);
   else delete m.au[key];
   await saveModel(userId, m);
