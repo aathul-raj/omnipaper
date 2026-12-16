@@ -13,6 +13,8 @@ export type PaperFeat = {
   terms: TermVector;
   tnorm: number;
   publishedAt: number;
+  /** How much slower than usual this paper ages (8 for the humanities). */
+  ageScale: number;
   trend: number;
   saves: number;
   opens: number;
@@ -27,10 +29,10 @@ export async function loadPaperFeats(ids: number[]): Promise<Map<number, PaperFe
   if (!ids.length) return out;
   const rows = await query<{
     id: number; topics: string[]; authors: string[]; terms: unknown; published_at: unknown; trend_score: number;
-    saves: number; opens: number; hf_upvotes: number; hn_points: number; alen: number; emb: string | null; emb_v: number;
+    saves: number; opens: number; hf_upvotes: number; hn_points: number; alen: number; emb: string | null; emb_v: number; age_scale: number;
   }>(
     `SELECT id, topics, (authors[1:4] || CASE WHEN author_count > 4 THEN authors[author_count:author_count] ELSE '{}'::text[] END) AS authors,
-            terms, published_at, trend_score, saves, opens, hf_upvotes, hn_points, length(abstract) AS alen, emb, emb_v
+            terms, published_at, trend_score, saves, opens, hf_upvotes, hn_points, length(abstract) AS alen, emb, emb_v, age_scale
        FROM papers WHERE id = ANY($1::int[])`,
     [ids],
   );
@@ -44,6 +46,7 @@ export async function loadPaperFeats(ids: number[]): Promise<Map<number, PaperFe
       terms,
       tnorm: norm(terms) || 1,
       publishedAt: toDate(r.published_at).getTime(),
+      ageScale: Math.max(1, toNum(r.age_scale) || 1),
       trend: toNum(r.trend_score),
       saves: toNum(r.saves),
       opens: toNum(r.opens),
@@ -268,7 +271,7 @@ export function featurize(p: PaperFeat, ctx: Context): { x: number[]; d: Detail 
   }
   x[7] = Math.min(1, kwHits / 1.5);
 
-  const ageDays = Math.max(0, (ctx.now - p.publishedAt) / 86400_000);
+  const ageDays = Math.max(0, (ctx.now - p.publishedAt) / 86400_000) / p.ageScale;
   x[8] = Math.exp(-ageDays / 5);
   x[9] = 1 - Math.exp(-p.trend / 8);
   x[10] = Math.tanh(Math.log1p(p.saves * 3 + p.opens + p.hf * 0.5 + p.hn * 0.2) / 4);

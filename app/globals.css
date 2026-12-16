@@ -471,6 +471,34 @@ kbd {
 .empty-state h2 { font-weight: 500; font-size: 24px; margin: 0 0 8px; color: var(--ink); }
 .search-form { display: flex; gap: 8px; margin: 20px 0 8px; }
 .search-form .input { font-size: 19px; padding: 11px 14px; }
+.search-form .btn { height: auto; padding-left: 18px; padding-right: 18px; }
+.search-form select.search-scope { flex: 0 0 auto; width: auto; max-width: 15em; font-size: 16px; }
+.search-scope-line { margin: 0 0 8px; color: var(--ink-3); font-size: 15.5px; }
+.search-scope-line strong { color: var(--ink); font-weight: 500; }
+.search-scope-line a { margin-left: 6px; }
+.search-topics { display: flex; gap: 12px; align-items: baseline; margin: 14px 0 4px; }
+.search-topics .label { flex: 0 0 auto; }
+a.chip { text-decoration: none; }
+a.chip:hover { border-color: var(--ink); color: var(--ink); }
+.search-topics .chip, .dir-field .chip { display: inline-block; height: auto; min-height: 26px; padding: 3px 9px; line-height: 1.35; max-width: 100%; }
+.search-topics .chip .muted, .dir-field .chip .muted { margin-left: 7px; font-size: 12.5px; white-space: nowrap; }
+.search-count { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-top: 14px; }
+.search-sort { display: flex; gap: 14px; font-size: 15px; }
+.search-sort a { text-decoration: none; color: var(--ink-3); }
+.search-sort a[aria-current='true'] { color: var(--ink); text-decoration: underline; text-decoration-color: var(--accent); }
+.pager { display: flex; justify-content: space-between; padding: 18px 0 8px; border-top: 1px solid var(--rule); margin-top: 8px; font-size: 16px; }
+.pager a { text-decoration: none; }
+.pager a:hover { text-decoration: underline; }
+.dir-field { padding: 12px 0 14px; border-bottom: 1px solid var(--rule); }
+.dir-field h3 { font-size: 19px; font-weight: 500; margin: 0 0 8px; }
+.dir-field h3 a { text-decoration: none; }
+.dir-field h3 a:hover { text-decoration: underline; }
+@media (max-width: 639px) {
+  .search-form { flex-wrap: wrap; }
+  .search-form .input[name='q'] { flex: 1 1 100%; }
+  .search-form select.search-scope { flex: 1 1 auto; max-width: none; }
+  .search-topics { flex-direction: column; gap: 6px; }
+}
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; scroll-behavior: auto !important; }

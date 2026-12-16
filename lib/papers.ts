@@ -2,6 +2,7 @@
 import { safeHttpUrl } from './url';
 import { asJson, query, queryOne, toDate, toNum } from './db';
 import { texToHtml } from './tex';
+import { FIELD_BY_ID, TOPIC_BY_ID, topicsOfField } from './taxonomy';
 
 export type PaperCard = {
   id: number;
@@ -162,9 +163,31 @@ export async function paperSparkline(ids: number[]): Promise<Map<number, number[
   return out;
 }
 
-export async function searchPapers(q: string, userId: number | null, limit = 30, offset = 0): Promise<{ cards: PaperCard[]; total: number }> {
+export type SearchOptions = { limit?: number; offset?: number; field?: string; topic?: string; sort?: 'best' | 'new' };
+
+/**
+ * Search titles, abstracts and author names, or browse a field or topic.
+ * Without a query, a field or topic lists its papers newest first.
+ */
+export async function searchPapers(q: string, userId: number | null, opts: SearchOptions = {}): Promise<{ cards: PaperCard[]; total: number }> {
   const text = q.trim().slice(0, 200);
-  if (!text) return { cards: [], total: 0 };
+  const limit = Math.min(Math.max(1, opts.limit ?? 30), 100);
+  const offset = Math.min(Math.max(0, opts.offset ?? 0), 3000);
+  const scope =
+    opts.topic && TOPIC_BY_ID.has(opts.topic)
+      ? [opts.topic]
+      : opts.field && FIELD_BY_ID.has(opts.field)
+        ? topicsOfField(opts.field).map((t) => t.id)
+        : null;
+  if (!text && !scope) return { cards: [], total: 0 };
+  if (!text) {
+    const rows = await query<{ id: number; total: number }>(
+      `SELECT id, count(*) OVER ()::int AS total FROM papers WHERE topics && $1::text[]
+        ORDER BY published_at DESC, id DESC LIMIT $2 OFFSET $3`,
+      [scope, limit, offset],
+    );
+    return { cards: await getCards(rows.map((r) => r.id), userId), total: toNum(rows[0]?.total) };
+  }
   const like = `%${text.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
   const rows = await query<{ id: number; total: number }>(
     `WITH q AS (SELECT websearch_to_tsquery('english', $1) AS tsq),
@@ -173,16 +196,30 @@ export async function searchPapers(q: string, userId: number | null, limit = 30,
        UNION
        (SELECT p.id FROM papers p WHERE p.title ILIKE $4 LIMIT 300)
        UNION
+       (SELECT p.id FROM papers p WHERE length($1) >= 4 AND EXISTS (SELECT 1 FROM unnest(p.authors) a WHERE a ILIKE $4) LIMIT 300)
+       UNION
        (SELECT p.id FROM papers p WHERE p.arxiv_id = $1 OR lower(p.doi) = lower($1))
+     ),
+     scoped AS (
+       SELECT h.id FROM hits h JOIN papers p ON p.id = h.id WHERE $5::text[] IS NULL OR p.topics && $5::text[]
      )
-     SELECT p.id, (SELECT count(*) FROM hits)::int AS total
-       FROM papers p JOIN hits ON hits.id = p.id, q
-      ORDER BY ts_rank_cd(to_tsvector('english', p.title || ' ' || p.abstract), q.tsq, 32)
-                 * (1 + 0.6 * exp(-extract(epoch FROM (now() - p.published_at)) / (86400 * 30)))
-               + CASE WHEN p.title ILIKE $4 THEN 0.5 ELSE 0 END
-               + CASE WHEN p.arxiv_id = $1 OR lower(p.doi) = lower($1) THEN 5 ELSE 0 END DESC
+     SELECT p.id, (SELECT count(*) FROM scoped)::int AS total
+       FROM papers p JOIN scoped ON scoped.id = p.id, q
+      ORDER BY CASE WHEN $6 = 'new' THEN extract(epoch FROM p.published_at)::float8 ELSE
+                 ts_rank_cd(to_tsvector('english', p.title || ' ' || p.abstract), q.tsq, 32)
+                   * (1 + 0.6 * exp(-extract(epoch FROM (now() - p.published_at)) / (86400 * 30)))
+                 + CASE WHEN p.title ILIKE $4 THEN 0.5 ELSE 0 END
+                 + CASE WHEN length($1) >= 4 AND EXISTS (SELECT 1 FROM unnest(p.authors) a WHERE a ILIKE $4) THEN 0.6 ELSE 0 END
+                 + CASE WHEN p.arxiv_id = $1 OR lower(p.doi) = lower($1) THEN 5 ELSE 0 END
+               END DESC, p.id DESC
       LIMIT $2 OFFSET $3`,
-    [text, limit, offset, like],
+    [text, limit, offset, like, scope, opts.sort === 'new' ? 'new' : 'best'],
   );
   return { cards: await getCards(rows.map((r) => r.id), userId), total: toNum(rows[0]?.total) };
+}
+
+/** Papers per topic, for the archive directory. */
+export async function topicCounts(): Promise<Map<string, number>> {
+  const rows = await query<{ t: string; n: number }>(`SELECT t, count(*)::int AS n FROM papers, unnest(topics) t GROUP BY t`, []);
+  return new Map(rows.map((r) => [r.t, toNum(r.n)]));
 }

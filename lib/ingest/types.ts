@@ -38,6 +38,17 @@ export function isoDay(d: Date): string {
   return d.toISOString().slice(0, 10);
 }
 
+/** Soft cap on stored papers (MAX_PAPERS). */
+export function maxPapers(): number {
+  return Math.max(5000, Number(process.env.MAX_PAPERS) || 45000);
+}
+
+/**
+ * The humanities' share of storage. They are filled until they roughly match
+ * everything else, and when the archive is full each side keeps its share.
+ */
+export const HUM_SHARE = 0.45;
+
 export function daysAgo(n: number): Date {
   return new Date(Date.now() - n * 86400_000);
 }

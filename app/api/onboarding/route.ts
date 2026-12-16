@@ -20,7 +20,7 @@ export async function GET(req: Request) {
        FROM unnest($1::text[]) AS t
        JOIN LATERAL (
          SELECT id, title, source, venue, published_at FROM papers
-          WHERE topics[1] = t AND published_at > now() - interval '45 days' AND length(title) < 180
+          WHERE topics[1] = t AND published_at > now() - interval '45 days' * age_scale AND length(title) < 180
           ORDER BY attention DESC, random() LIMIT $2
        ) p ON true`,
     [pool, per],

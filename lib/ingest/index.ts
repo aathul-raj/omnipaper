@@ -2,12 +2,12 @@ import { redactSecrets } from '../url';
 import { asJson, query, queryOne, toNum } from '../db';
 import { fetchArxivByIds, runArxiv } from './sources/arxiv';
 import { runEuropePmc } from './sources/europepmc';
-import { runOpenAlex } from './sources/openalex';
+import { runHumanities, runOpenAlex } from './sources/openalex';
 import { runOsf } from './sources/osf';
 import { makeRxivJob } from './sources/rxiv';
 import { fetchHackerNews, fetchHuggingFace } from './sources/signals';
 import type { JobContext, JobResult, RawPaper } from './types';
-import { timeLeft } from './types';
+import { HUM_SHARE, maxPapers, timeLeft } from './types';
 import { applySignals, upsertPapers } from './upsert';
 import { runSemantic } from '../reco/semantic';
 
@@ -74,6 +74,7 @@ export const JOBS: Job[] = [
   { id: 'osf', label: 'OSF Preprints', every: 8 * HOUR, share: 0.25, run: runOsf },
   { id: 'europepmc', label: 'Europe PMC', every: 8 * HOUR, share: 0.25, run: runEuropePmc },
   { id: 'openalex', label: 'OpenAlex', every: 12 * HOUR, share: 0.25, run: runOpenAlex },
+  { id: 'humanities', label: 'OpenAlex humanities', every: 2 * HOUR, share: 0.4, run: runHumanities },
   { id: 'trending', label: 'Trending scores', every: 20 * MIN, share: 0.2, run: runTrending },
   { id: 'maintenance', label: 'Maintenance', every: 20 * HOUR, share: 0.2, run: runMaintenance },
   { id: 'semantic', label: 'Semantic index', every: 30 * MIN, share: 0.5, run: runSemantic },
@@ -229,16 +230,31 @@ export async function recomputeTrending() {
 }
 
 export async function prune(): Promise<string> {
-  const max = Math.max(5000, Number(process.env.MAX_PAPERS) || 45000);
-  const removed = await query(
-    `DELETE FROM papers WHERE id IN (
-       SELECT p.id FROM papers p
-        WHERE NOT EXISTS (SELECT 1 FROM saves s WHERE s.paper_id = p.id)
-        ORDER BY p.published_at + make_interval(days => least(p.attention, 90)::int) ASC
-        LIMIT greatest(0, (SELECT count(*) FROM papers) - $1::int)
-     ) RETURNING id`,
-    [max],
+  const max = maxPapers();
+  const c = await queryOne<{ h: number; s: number }>(
+    `SELECT count(*) FILTER (WHERE age_scale > 1)::int AS h, count(*) FILTER (WHERE age_scale = 1)::int AS s FROM papers`,
   );
+  const h = toNum(c?.h);
+  const s = toNum(c?.s);
+  let removed = 0;
+  if (h + s > max) {
+    // Each side keeps its share of the cap, and may use whatever the other leaves free.
+    const allowH = Math.max(Math.floor(max * HUM_SHARE), max - s);
+    const allowS = max - Math.min(h, allowH);
+    for (const [side, over] of [['p.age_scale > 1', h - allowH], ['p.age_scale = 1', s - allowS]] as const) {
+      if (over <= 0) continue;
+      const rows = await query(
+        `DELETE FROM papers WHERE id IN (
+           SELECT p.id FROM papers p
+            WHERE ${side} AND NOT EXISTS (SELECT 1 FROM saves s WHERE s.paper_id = p.id)
+            ORDER BY p.published_at + make_interval(days => least(p.attention, 90)::int) ASC
+            LIMIT $1::int
+         ) RETURNING id`,
+        [over],
+      );
+      removed += rows.length;
+    }
+  }
   await query(`DELETE FROM events WHERE at < now() - interval '45 days'`);
   await query(`DELETE FROM paper_snapshots WHERE taken_at < now() - interval '45 days'`);
   await query(`DELETE FROM auth_failures WHERE at < now() - interval '1 day'`);
@@ -246,7 +262,7 @@ export async function prune(): Promise<string> {
   await query(`DELETE FROM sessions WHERE expires_at < now()`);
   const terms = await queryOne<{ n: number }>(`SELECT count(*)::int AS n FROM term_stats`);
   if (toNum(terms?.n) > 400_000) await query(`DELETE FROM term_stats WHERE df <= 1`);
-  return `removed ${removed.length} papers over the cap of ${max}`;
+  return `removed ${removed} papers over the cap of ${max}`;
 }
 
 // ---- Opportunistic refresh ---------------------------------------------------

@@ -210,6 +210,24 @@ const MIGRATIONS: { version: number; statements: string[] }[] = [
       `UPDATE papers SET topics = array_replace(topics, 'phil.rel', 'theo.rel') WHERE 'phil.rel' = ANY(topics)`,
     ],
   },
+  {
+    // Humanities scholarship ages over months, not weeks. age_scale slows a
+    // paper's clock for recency windows, ranking and pruning; a trigger keeps
+    // it in step with the paper's field.
+    version: 5,
+    statements: [
+      `ALTER TABLE papers ADD COLUMN IF NOT EXISTS age_scale smallint NOT NULL DEFAULT 1`,
+      `CREATE OR REPLACE FUNCTION papers_age_scale() RETURNS trigger LANGUAGE plpgsql AS $fn$
+       BEGIN
+         NEW.age_scale := CASE WHEN split_part(NEW.topics[1], '.', 1) IN ('hist', 'lit', 'phil', 'theo', 'arts') THEN 8 ELSE 1 END;
+         RETURN NEW;
+       END
+       $fn$`,
+      `DROP TRIGGER IF EXISTS papers_age_scale_trg ON papers`,
+      `CREATE TRIGGER papers_age_scale_trg BEFORE INSERT OR UPDATE OF topics ON papers FOR EACH ROW EXECUTE FUNCTION papers_age_scale()`,
+      `UPDATE papers SET age_scale = 8 WHERE split_part(topics[1], '.', 1) IN ('hist', 'lit', 'phil', 'theo', 'arts') AND age_scale <> 8`,
+    ],
+  },
 ];
 
 export const LATEST_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;

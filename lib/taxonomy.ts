@@ -203,6 +203,31 @@ export function topicsOfField(field: string): Topic[] {
   return TOPICS.filter((t) => t.field === field);
 }
 
+const normLabel = (s: string) =>
+  s.toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+const LABEL_STOP = new Set(['and', 'of', 'the', 'in', 'for', 'a', 'an', 'on', 'to', 'studies', 'study', 'research']);
+// Same word or close variant: "theological" finds "theology", "hist" finds "history".
+const wordLike = (q: string, w: string) => w.startsWith(q) || (q.length >= 6 && w.length >= 6 && q.slice(0, 6) === w.slice(0, 6));
+
+/**
+ * Fields and topics a search names. A label matches when every word of the
+ * query finds a word in it; a topic also matches when the whole query is one
+ * of its keywords ("dark matter", "septuagint").
+ */
+export function matchTopics(q: string, limit = 8): { fields: Field[]; topics: Topic[] } {
+  const nq = normLabel(q);
+  const words = nq.split(' ').filter((w) => w && !LABEL_STOP.has(w));
+  if (nq.length < 3 || !words.length || words.length > 5) return { fields: [], topics: [] };
+  const labelHit = (label: string) => {
+    const lw = normLabel(label).split(' ');
+    return words.every((q) => lw.some((w) => wordLike(q, w)));
+  };
+  const fields = FIELDS.filter((f) => labelHit(f.label));
+  const byLabel = TOPICS.filter((t) => labelHit(t.label));
+  const byKeyword = TOPICS.filter((t) => !byLabel.includes(t) && t.kw.some((k) => normLabel(k) === nq));
+  return { fields: fields.slice(0, 4), topics: [...byLabel, ...byKeyword].slice(0, limit) };
+}
+
 // ---- Native category → topic lookups -------------------------------------
 
 const arxivExact = new Map<string, string[]>();

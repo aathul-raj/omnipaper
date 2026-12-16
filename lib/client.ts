@@ -25,6 +25,7 @@ export type ClientEvent = {
   x?: number;
   q?: string;
   s?: string;
+  tp?: string;
 };
 
 const queue: ClientEvent[] = [];

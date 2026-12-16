@@ -13,7 +13,7 @@ import { buildContext, dotW, featurize, loadPaperFeats, sessionDecay } from './f
 import {
   clamp, D, loadGlobal, loadModel, POS_KIND, saveGlobal, saveModel, sigmoid, topicPrior, topN, weights, type UserModel,
 } from './model';
-import { topicField } from '../taxonomy';
+import { matchTopics, TOPIC_BY_ID, topicField } from '../taxonomy';
 import type { UserSettings } from '../auth';
 
 export type EventKind =
@@ -32,7 +32,11 @@ export type EventKind =
   | 'pick' // chosen during onboarding
   | 'search'; // q = query text
 
-export type LearnEvent = { t: EventKind; p?: number; d?: number; c?: number; x?: number; q?: string; s?: string };
+/** tp: on a search, the topic the reader browsed. */
+export type LearnEvent = { t: EventKind; p?: number; d?: number; c?: number; x?: number; q?: string; s?: string; tp?: string };
+
+// arXiv ids and DOIs look things up; they say nothing about taste.
+const ID_QUERY = /^(arxiv:)?\d{4}\.\d{4,5}(v\d+)?$|^(doi:)?10\.\d{4,9}\//i;
 
 export const FLAG = { viewed: 1, expanded: 2, opened: 4, pdf: 8, saved: 16, dismissed: 32, cited: 64, picked: 128 } as const;
 
@@ -143,13 +147,26 @@ export async function applyEvents(userId: number, events: LearnEvent[], settings
 
   for (const e of events) {
     if (e.t === 'search') {
-      const q = (e.q ?? '').slice(0, 200);
+      const q = (e.q ?? '').slice(0, 200).trim();
+      const key = `search:${q.toLowerCase()}:${e.tp ?? ''}`;
+      if (repeat.has(key) || ID_QUERY.test(q)) continue;
+      repeat.add(key);
+      // What the reader is looking for now: a strong, short-lived session
+      // signal and a faint long-term one.
       const terms = queryTerms(q);
       const labels = surfaceLabels(q);
       for (const t of terms) {
         m.st[t] = (m.st[t] ?? 0) + 0.4;
         m.lt[t] = (m.lt[t] ?? 0) + 0.05;
         if (labels.has(t) && !m.lbl[t]) m.lbl[t] = labels.get(t)!;
+      }
+      // Topics the search names, or the one browsed, count as mild interest.
+      const bump = new Map<string, number>();
+      if (e.tp && TOPIC_BY_ID.has(e.tp)) bump.set(e.tp, 0.5);
+      for (const t of matchTopics(q).topics.slice(0, 3)) if (!bump.has(t.id)) bump.set(t.id, 0.3);
+      for (const [t, wt] of bump) {
+        const [a, b] = topicPrior(m, t, topicField(t));
+        m.topics[t] = [a + wt, b];
       }
       continue;
     }
@@ -167,12 +184,15 @@ export async function applyEvents(userId: number, events: LearnEvent[], settings
     const firstTime = mark !== 0 && (before & mark) === 0;
 
     // 1) Ranker update (features from the model as it stood before this event).
+    // Papers found through search were picked by the reader's query, not by the
+    // ranker: they tell the reader's own ranker a little, the shared one nothing.
+    const fromSearch = e.s === 'search';
     if (o.label !== null && o.weight > 0) {
-      const shared = firstTime && (m.gN ?? 0) < GLOBAL_DAILY_CAP;
+      const shared = firstTime && !fromSearch && (m.gN ?? 0) < GLOBAL_DAILY_CAP;
       const { x } = featurize(p, ctx);
       const w = weights(m, global);
       const pr = sigmoid(dotW(w, x));
-      const grad = (pr - o.label) * o.weight;
+      const grad = (pr - o.label) * o.weight * (fromSearch ? 0.5 : 1);
       const lrU = 0.12 / Math.sqrt(1 + m.n / 40);
       const lrG = 0.01 / Math.sqrt(1 + global.n / 2000);
       for (let k = 0; k < D; k++) {

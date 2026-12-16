@@ -1,6 +1,6 @@
 # Omnipaper
 
-A reading feed for new research, from the sciences to the humanities. Omnipaper gathers fresh papers from arXiv, bioRxiv, medRxiv, OSF Preprints, Europe PMC and OpenAlex (including history, literature and language, philosophy, theology and religion, and the arts) and shows them one abstract to a screen. It learns what holds your attention from how you read, not only from what you click. Save what you mean to read into named groups, each paper with a note of up to 140 characters, and follow what is gaining attention on the Trending page.
+A reading feed for new research, from the sciences to the humanities. Omnipaper gathers fresh papers from arXiv, bioRxiv, medRxiv, OSF Preprints, Europe PMC and OpenAlex (including history, literature and language, philosophy, theology and religion, and the arts) and shows them one abstract to a screen. It learns what holds your attention from how you read, not only from what you click. Save what you mean to read into named groups, each paper with a note of up to 140 characters, follow what is gaining attention on the Trending page, and search or browse the whole archive.
 
 [![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2FYOUR-GITHUB-USER%2Fomnipaper&project-name=omnipaper&repository-name=omnipaper&stores=%5B%7B%22type%22%3A%22integration%22%2C%22integrationSlug%22%3A%22neon%22%2C%22productSlug%22%3A%22neon%22%2C%22protocol%22%3A%22storage%22%7D%5D)
 
@@ -103,6 +103,17 @@ Attention combines Hugging Face daily-paper upvotes, Hacker News points and comm
 - **Everywhere** is the raw ranking.
 - **Just in** shows papers from the last three days, ordered by fit.
 
+## Search
+
+Search covers titles, abstracts and author names, with quotes for phrases, a minus sign to exclude, and direct lookup of arXiv ids and DOIs. Results can be narrowed to a field and sorted by best match or newest. A query that names a field or topic ("theology", "machine learning", "dark matter") also offers that topic. With no query, the page is a directory of every field and topic in the archive with paper counts; any topic opens as a newest-first list. Results open in the reader and can be saved, noted or dismissed like anywhere else.
+
+Search feeds the recommender:
+- A query adds its words to your session interests strongly and to your long-term ones faintly, so the next batches of the feed lean towards it. In a simulation, searching "CRISPR gene editing" took a new reader's next batch of eight from no CRISPR papers to about two.
+- A topic you browse, or one a query names, gains a little weight.
+- Papers opened or saved from search results become anchors for similar papers, and count towards topics and authors.
+- They train only your own ranker, at half weight. The query, not the ranker, picked them, so they would skew the ranking shared by everyone.
+- Lookups of arXiv ids and DOIs say nothing about taste and are ignored.
+
 ## Sources
 
 | Source | What is taken |
@@ -111,8 +122,12 @@ Attention combines Hugging Face daily-paper upvotes, Hacker News points and comm
 | bioRxiv, medRxiv | Recent first versions, paged by date window. |
 | OSF Preprints | PsyArXiv, SocArXiv, EdArXiv. |
 | Europe PMC | Other preprint servers, plus the most-cited recent open-access journal articles. |
-| OpenAlex | Sciences and social sciences: highly cited recent open-access articles, rotating through fields. Humanities (history, archaeology and classics, literature and linguistics, philosophy, religious studies, art, music, film and museums): the newest articles from core journals, since citations come too slowly to rank new work there. Theology: the newest articles from about fifty established theology, biblical-studies and church-history journals, picked by hand because few theology journals are among those OpenAlex marks as core. English only, checked against the text as well as the metadata. |
+| OpenAlex | Sciences and social sciences: highly cited recent open-access articles, rotating through fields. Humanities (history, archaeology and classics, literature and linguistics, philosophy, religious studies, art, music, film and museums): articles from core journals, newest first, since citations come too slowly to rank new work there. Theology: articles from about fifty established theology, biblical-studies and church-history journals, picked by hand because few theology journals are among those OpenAlex marks as core. English only, checked against the text as well as the metadata. |
 | Hugging Face, Hacker News | Attention signals for papers already in the index, plus new papers from HF daily papers. |
+
+**Balancing the humanities.** arXiv alone adds about a thousand papers a day, and humanities journals publish far less, so the humanities have their own job (`runHumanities` in `lib/ingest/sources/openalex.ts`). Each field takes its newest articles, then pages back through the last fifteen months, one page per field in turn, until the humanities roughly match the rest of the archive. When the archive reaches `MAX_PAPERS`, each side keeps at least its share (45% for the humanities) and the oldest papers go first within each side. From an archive of 7,000 science papers, one cron run added about 7,100 humanities papers in 35 seconds: 1,300 to 1,700 per field.
+
+Humanities scholarship stays current for months rather than days, so humanities papers age eight times more slowly (`papers.age_scale`, kept by a trigger) in the feed's recency windows, its freshness feature, onboarding and pruning. A history article from four months ago competes like a science paper from two weeks ago. The semantic space reserves 40% of its training sample for them. In simulation, a reader who chose only humanities fields gets about 90% humanities, spread evenly across their fields, with a median paper age of six days. A reader of computer science and history gets an even split, and a science-only reader sees a humanities paper only as occasional exploration.
 
 Duplicates across sources are merged by DOI, arXiv id and normalised title. ChemRxiv is not included: its API sits behind a bot challenge that blocks server-side requests.
 

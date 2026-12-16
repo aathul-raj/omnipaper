@@ -74,16 +74,19 @@ async function candidates(userId: number, m: UserModel, ctx: Context, exclude: n
   const byField = Object.fromEntries(m.fields.map((f) => [f, topicsOfField(f).map((t) => t.id)]));
   const fieldTopics = [...new Set([...m.fields.flatMap((f) => topicsOfField(f).map((t) => t.id)), ...topics])];
   const terms = topTerms(m, ctx);
+  // Recency in paper time: humanities papers age more slowly (papers.age_scale).
+  const within = (days: number) => `p.published_at > now() - interval '${days} days' * p.age_scale`;
+  const newest = `(now() - p.published_at) / p.age_scale ASC`;
   const common = `NOT EXISTS (SELECT 1 FROM impressions i WHERE i.user_id = $1 AND i.paper_id = p.id)
                   AND NOT (p.id = ANY($2::int[])) AND NOT (p.topics && $6::text[])`;
   const rows = await query<{ id: number; src: string }>(
     `(SELECT p.id, 'topic' AS src FROM papers p
-        WHERE p.topics && $3::text[] AND p.published_at > now() - interval '60 days' AND ${common}
-        ORDER BY p.published_at DESC LIMIT 220)
+        WHERE p.topics && $3::text[] AND ${within(60)} AND ${common}
+        ORDER BY ${newest} LIMIT 220)
      UNION ALL
      (SELECT p.id, 'terms' FROM papers p
-        WHERE cardinality($4::text[]) > 0 AND p.term_keys && $4::text[] AND p.published_at > now() - interval '240 days' AND ${common}
-        ORDER BY (SELECT count(*) FROM unnest(p.term_keys) k WHERE k = ANY($4::text[])) DESC, p.published_at DESC LIMIT 220)
+        WHERE cardinality($4::text[]) > 0 AND p.term_keys && $4::text[] AND ${within(240)} AND ${common}
+        ORDER BY (SELECT count(*) FROM unnest(p.term_keys) k WHERE k = ANY($4::text[])) DESC, ${newest} LIMIT 220)
      UNION ALL
      (SELECT p.id, 'trend' FROM papers p
         WHERE p.trend_score > 0 AND p.published_at > now() - interval '30 days' AND ${common}
@@ -91,21 +94,21 @@ async function candidates(userId: number, m: UserModel, ctx: Context, exclude: n
      UNION ALL
      (SELECT p.id, 'fresh' FROM papers p
         WHERE p.topics && $5::text[] AND ${common}
-        ORDER BY p.published_at DESC LIMIT 70)
+        ORDER BY ${newest} LIMIT 70)
      UNION ALL
      (SELECT p.id, 'semantic' FROM papers p
-        WHERE cardinality($7::int[]) > 0 AND p.sem_keys && $7::int[] AND p.published_at > now() - interval '120 days' AND ${common}
-        ORDER BY p.published_at DESC LIMIT 240)
+        WHERE cardinality($7::int[]) > 0 AND p.sem_keys && $7::int[] AND ${within(120)} AND ${common}
+        ORDER BY ${newest} LIMIT 240)
      UNION ALL
      (SELECT b.id, 'breadth' FROM jsonb_each($8::jsonb) AS f(field, topics)
         CROSS JOIN LATERAL (
           SELECT p.id FROM papers p
            WHERE p.topics && ARRAY(SELECT jsonb_array_elements_text(f.topics))
-             AND p.published_at > now() - interval '21 days' AND ${common}
-           ORDER BY p.published_at > now() - interval '7 days' DESC, random() LIMIT 40) b)
+             AND ${within(21)} AND ${common}
+           ORDER BY ${within(7)} DESC, random() LIMIT 40) b)
      UNION ALL
      (SELECT p.id, 'explore' FROM papers p
-        WHERE NOT (p.topics && $3::text[]) AND p.published_at > now() - interval '21 days' AND ${common}
+        WHERE NOT (p.topics && $3::text[]) AND ${within(21)} AND ${common}
         ORDER BY random() LIMIT 45)`,
     [userId, exclude, topics, terms, fieldTopics, m.muteTopics, clusters, JSON.stringify(byField)],
   );

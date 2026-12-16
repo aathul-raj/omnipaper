@@ -1,5 +1,6 @@
 import { apiUser } from '@/lib/auth';
 import { applyEvents, type LearnEvent } from '@/lib/reco/learn';
+import { TOPIC_BY_ID } from '@/lib/taxonomy';
 
 export const dynamic = 'force-dynamic';
 
@@ -31,6 +32,7 @@ export async function POST(req: Request) {
     if (e.x) ev.x = 1;
     if (typeof e.q === 'string') ev.q = e.q.slice(0, 200);
     if (typeof e.s === 'string' && SURFACES.has(e.s)) ev.s = e.s;
+    if (ev.t === 'search' && typeof e.tp === 'string' && TOPIC_BY_ID.has(e.tp)) ev.tp = e.tp;
     events.push(ev);
   }
   if (events.length) await applyEvents(user.id, events, user.settings);

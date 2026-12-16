@@ -21,9 +21,10 @@ export type SemState = { version: number; dim: number; docs: number; trainedAt: 
 
 /**
  * Bumped when the corpus changes in kind, so the space is retrained to learn
- * the new vocabulary. 2: the humanities joined the index.
+ * the new vocabulary. 2: the humanities joined the index. 3: they get a fixed share
+ * of the training sample.
  */
-const RECIPE = 2;
+const RECIPE = 3;
 export type Semantic = { version: number; centroids: Float32Array[] };
 
 const g = globalThis as unknown as { __opSem?: { at: number; val: Semantic | null } };
@@ -145,23 +146,30 @@ function kmeans(X: Float32Array[], k: number, iters: number): Float32Array[] {
 
 async function train(ctx: JobContext): Promise<{ note: string; trained?: SemState; vecs?: Map<string, Float32Array> }> {
   // Most recent papers: they are what readers see, and the vocabulary drifts.
+  // The humanities get their share of the sample even though their papers are older.
   const docs: { id: number; terms: Record<string, number> }[] = [];
-  let before = '9999-12-31';
-  let lastId = 2147483647;
-  while (docs.length < TRAIN_DOCS) {
-    const rows = await query<{ id: number; terms: unknown; published_at: string }>(
-      `SELECT id, terms, published_at::text FROM papers
-        WHERE (published_at, id) < ($1::timestamptz, $2::int)
-        ORDER BY published_at DESC, id DESC LIMIT 2000`,
-      [before, lastId],
-    );
-    if (!rows.length) break;
-    for (const r of rows) docs.push({ id: r.id, terms: asJson<Record<string, number>>(r.terms, {}) });
-    const last = rows[rows.length - 1];
-    before = last.published_at;
-    lastId = last.id;
-    if (rows.length < 2000) break;
-  }
+  const take = async (side: string, cap: number) => {
+    let before = '9999-12-31';
+    let lastId = 2147483647;
+    let got = 0;
+    while (got < cap) {
+      const rows = await query<{ id: number; terms: unknown; published_at: string }>(
+        `SELECT id, terms, published_at::text FROM papers
+          WHERE ${side} AND (published_at, id) < ($1::timestamptz, $2::int)
+          ORDER BY published_at DESC, id DESC LIMIT $3`,
+        [before, lastId, Math.min(2000, cap - got)],
+      );
+      if (!rows.length) break;
+      for (const r of rows) docs.push({ id: r.id, terms: asJson<Record<string, number>>(r.terms, {}) });
+      got += rows.length;
+      const last = rows[rows.length - 1];
+      before = last.published_at;
+      lastId = last.id;
+      if (rows.length < 2000) break;
+    }
+  };
+  await take('age_scale > 1', Math.floor(TRAIN_DOCS * 0.4));
+  await take('age_scale = 1', TRAIN_DOCS - docs.length);
   if (docs.length < MIN_DOCS) return { note: `waiting for ${MIN_DOCS} papers` };
   if (timeLeft(ctx) < 15_000) return { note: 'training deferred to a longer run' };
 
@@ -204,7 +212,7 @@ export async function runSemantic(ctx: JobContext): Promise<JobResult> {
   // A new kind of paper retrains the space once there are enough of them to learn from.
   const newKind =
     st.version && st.recipe !== RECIPE
-      ? toNum((await queryOne<{ n: number }>(`SELECT count(*)::int AS n FROM papers WHERE split_part(topics[1], '.', 1) IN ('hist', 'lit', 'phil', 'theo', 'arts')`))?.n) >= 300
+      ? toNum((await queryOne<{ n: number }>(`SELECT count(*)::int AS n FROM papers WHERE age_scale > 1`))?.n) >= 300
       : false;
   const needTrain = !st.version || newKind || (grown >= 1.5 && ageDays >= 1) || ageDays >= 21;
 

@@ -1,8 +1,9 @@
 import { cleanText, isEnglishRecord } from '../../text';
 import { classifyText, DEFAULT_TOPIC, OPENALEX_FIELDS, OPENALEX_SUBFIELD_FIELD, topicFromOpenAlexSubfield } from '../../taxonomy';
+import { queryOne, toNum } from '../../db';
 import { getJson, HttpError } from '../http';
 import type { JobContext, JobResult, RawPaper } from '../types';
-import { daysAgo, isoDay, timeLeft } from '../types';
+import { daysAgo, HUM_SHARE, isoDay, maxPapers, timeLeft } from '../types';
 
 /**
  * OpenAlex: journal articles, one discipline at a time. Works without a key
@@ -43,10 +44,24 @@ const theology: Slot = {
   within: ['theo', 'theo.sys'],
 };
 const ROTATION: Slot[] = [
-  sci('17'), hum('history', '1202'), sci('27'), sci('13'), hum('literature', '1208|1203'), sci('28'), sci('31'),
-  hum('philosophy', '1211|1212'), sci('16'), sci('25'), hum('arts', '1213|1210|1209|1206|3316'), sci('32'), sci('33'),
-  hum('antiquity', '1204|1205|1207'), theology, sci('20'), sci('19'), sci('23'), sci('26'), sci('22'), sci('24'), sci('11'),
+  sci('17'), sci('27'), sci('13'), sci('28'), sci('31'), sci('16'), sci('25'), sci('32'), sci('33'),
+  sci('20'), sci('19'), sci('23'), sci('26'), sci('22'), sci('24'), sci('11'),
 ];
+
+// The humanities have their own job (runHumanities). Fields take turns so each
+// fills at the same pace; a field with two sources alternates between them.
+const HUM_FIELDS: Slot[][] = [
+  [hum('history', '1202'), hum('antiquity', '1204|1205|1207')],
+  [hum('literature', '1208|1203')],
+  [theology, hum('religion', '1212')],
+  [hum('philosophy', '1211')],
+  [hum('arts', '1213|1210|1209|1206|3316')],
+];
+/** How far back the humanities are filled: work there stays current for a year or more. */
+const HUM_DAYS = 450;
+/** Fill at least this many even while the rest of the archive is small. */
+const HUM_MIN = 3000;
+const SELECT = 'id,doi,title,display_name,publication_date,authorships,abstract_inverted_index,primary_location,best_oa_location,primary_topic,cited_by_count';
 
 type Work = {
   id: string;
@@ -121,7 +136,6 @@ export async function runOpenAlex(ctx: JobContext, sink: (p: RawPaper[]) => Prom
   let next = st.next ?? 0;
   let added = 0;
   const notes: string[] = [];
-  const select = 'id,doi,title,display_name,publication_date,authorships,abstract_inverted_index,primary_location,best_oa_location,primary_topic,cited_by_count';
   for (let i = 0; i < perRun && timeLeft(ctx) > 6000; i++) {
     const slot = ROTATION[next % ROTATION.length];
     next = (next + 1) % ROTATION.length;
@@ -134,7 +148,7 @@ export async function runOpenAlex(ctx: JobContext, sink: (p: RawPaper[]) => Prom
       'primary_location.source.type:journal',
       slot.filter,
     ].join(',');
-    const params = new URLSearchParams({ filter, sort: slot.sort, per_page: key ? '100' : '50', select });
+    const params = new URLSearchParams({ filter, sort: slot.sort, per_page: key ? '100' : '50', select: SELECT });
     if (key) params.set('api_key', key);
     try {
       const data = await getJson<{ results?: Work[] }>(`https://api.openalex.org/works?${params}`, Math.min(25000, timeLeft(ctx) - 2000));
@@ -146,4 +160,88 @@ export async function runOpenAlex(ctx: JobContext, sink: (p: RawPaper[]) => Prom
     }
   }
   return { state: { next }, added, note: notes.join('; ') || undefined };
+}
+
+type SlotProgress = { back?: string; done?: boolean; frontAt?: number };
+type HumState = { next?: number; sub?: number[]; slots?: Record<string, SlotProgress> };
+
+/**
+ * The humanities, from OpenAlex. Each area first takes its newest articles,
+ * then pages back through the last fifteen months, a page per area in turn,
+ * until the humanities roughly match the rest of the archive. Afterwards it
+ * only checks each area for new articles about once a day.
+ */
+export async function runHumanities(ctx: JobContext, sink: (p: RawPaper[]) => Promise<number>): Promise<JobResult> {
+  const st = { ...(ctx.state as HumState) };
+  const progress: Record<string, SlotProgress> = { ...(st.slots ?? {}) };
+  const key = process.env.OPENALEX_API_KEY?.trim();
+  const counts = await queryOne<{ h: number; s: number }>(
+    `SELECT count(*) FILTER (WHERE age_scale > 1)::int AS h, count(*) FILTER (WHERE age_scale = 1)::int AS s FROM papers`,
+  );
+  const target = Math.min(Math.max(toNum(counts?.s), HUM_MIN), Math.floor(maxPapers() * HUM_SHARE));
+  let need = target - toNum(counts?.h);
+  const today = isoDay(new Date());
+  const floor = isoDay(daysAgo(HUM_DAYS));
+  const pageSize = key ? 200 : 50;
+  let next = st.next ?? 0;
+  const sub = HUM_FIELDS.map((_, i) => st.sub?.[i] ?? 0);
+  let added = 0;
+  let idle = 0;
+  const notes: string[] = [];
+  const dueFront = (s: Slot) => {
+    const at = progress[s.id]?.frontAt;
+    return !at || Date.now() - at > 20 * 3600_000;
+  };
+  const canBack = (s: Slot) => need > 0 && !progress[s.id]?.done;
+  while (timeLeft(ctx) > 6000 && idle < HUM_FIELDS.length) {
+    const fi = next % HUM_FIELDS.length;
+    next = (next + 1) % HUM_FIELDS.length;
+    const group = HUM_FIELDS[fi];
+    // New articles first, then the field's sources in turn.
+    const order = group.map((_, k) => group[(sub[fi] + k) % group.length]);
+    const slot = order.find(dueFront) ?? order.find(canBack);
+    if (!slot) {
+      idle++;
+      continue;
+    }
+    idle = 0;
+    sub[fi] = (group.indexOf(slot) + 1) % group.length;
+    const pr: SlotProgress = (progress[slot.id] = { ...(progress[slot.id] ?? {}) });
+    const front = dueFront(slot);
+    const to = front ? today : (pr.back ?? today);
+    const filter = [
+      `from_publication_date:${front ? isoDay(daysAgo(45)) : floor}`,
+      `to_publication_date:${to}`,
+      'has_abstract:true',
+      'language:en',
+      'type:article',
+      'primary_location.source.type:journal',
+      slot.filter,
+    ].join(',');
+    const params = new URLSearchParams({ filter, sort: 'publication_date:desc', per_page: String(front ? 100 : pageSize), select: SELECT });
+    if (key) params.set('api_key', key);
+    try {
+      const data = await getJson<{ results?: Work[] }>(`https://api.openalex.org/works?${params}`, Math.min(30000, timeLeft(ctx) - 2000));
+      const works = data.results ?? [];
+      const papers = works.map((w) => toPaper(w, slot)).filter((p): p is RawPaper => p !== null);
+      const n = papers.length ? await sink(papers) : 0;
+      added += n;
+      need -= n;
+      const oldest = works.reduce((m, w) => (w.publication_date && w.publication_date < m ? w.publication_date : m), to);
+      if (front) {
+        pr.frontAt = Date.now();
+        pr.back ??= oldest;
+      } else {
+        // A page that didn't get past its first day would come back unchanged: step over that day.
+        pr.back = oldest < to ? oldest : isoDay(new Date(Date.parse(`${to}T12:00:00Z`) - 86400_000));
+        if (works.length < pageSize || pr.back < floor) pr.done = true;
+      }
+    } catch (err) {
+      notes.push(`${slot.id}: ${(err as Error).message}`);
+      if (err instanceof HttpError && (err.status === 429 || err.status === 403 || err.status === 401)) break;
+      idle++;
+    }
+  }
+  const status = need > 0 ? `${need} short of balance` : 'balanced';
+  return { state: { next, sub, slots: progress }, added, note: [status, ...notes].join('; ') };
 }
