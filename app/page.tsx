@@ -113,7 +113,7 @@ export default async function Home() {
           <h3>Where papers come from</h3>
           <p>
             arXiv’s daily announcements; bioRxiv and medRxiv; PsyArXiv, SocArXiv and EdArXiv; other preprint servers and well-cited open-access
-            articles via Europe PMC and OpenAlex, including history, literature and language, philosophy and religion, and the arts. Trending also draws on Hugging Face and Hacker News.
+            articles via Europe PMC and OpenAlex, including history, literature and language, philosophy, theology and religion, and the arts. Trending also draws on Hugging Face and Hacker News.
           </p>
         </div>
         <div>

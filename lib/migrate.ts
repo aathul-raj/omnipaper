@@ -185,6 +185,30 @@ const MIGRATIONS: { version: number; statements: string[] }[] = [
                WHERE w IN ('de','del','los','las','y','en','con','para','por','da','do','dos','das','em','um','uma','und','der','die','das','für','von','mit','les','du','et','pour','dans','della','dei')) >= 3)
          AND NOT EXISTS (SELECT 1 FROM saves s WHERE s.paper_id = p.id)`,
     ],
+  },  {
+    // Religion moved out of Philosophy into its own Theology & religion field.
+    // Readers who chose it, or all of Philosophy, keep it.
+    version: 4,
+    statements: [
+      `UPDATE users SET settings = jsonb_set(settings, '{fields}', (settings->'fields') || '["theo"]'::jsonb)
+        WHERE jsonb_typeof(settings->'fields') = 'array' AND NOT settings->'fields' ? 'theo'
+          AND ((jsonb_typeof(settings->'topics') = 'array' AND settings->'topics' ? 'phil.rel')
+            OR (settings->'fields' ? 'phil' AND NOT EXISTS (
+                  SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(settings->'topics') = 'array' THEN settings->'topics' ELSE '[]'::jsonb END) t
+                   WHERE t LIKE 'phil.%')))`,
+      `UPDATE users SET settings = jsonb_set(settings, '{topics}',
+          (SELECT coalesce(jsonb_agg(CASE WHEN t = 'phil.rel' THEN 'theo.rel' ELSE t END), '[]'::jsonb) FROM jsonb_array_elements_text(settings->'topics') t))
+        WHERE jsonb_typeof(settings->'topics') = 'array' AND settings->'topics' ? 'phil.rel'`,
+      `UPDATE user_models um SET model = jsonb_set(um.model, '{fields}', um.model->'fields' || '["theo"]'::jsonb)
+        FROM users u WHERE u.id = um.user_id AND u.settings->'fields' ? 'theo'
+          AND jsonb_typeof(um.model->'fields') = 'array' AND NOT um.model->'fields' ? 'theo'`,
+      `UPDATE user_models SET model = jsonb_set(model #- '{topics,phil.rel}', '{topics,theo.rel}', model->'topics'->'phil.rel')
+        WHERE jsonb_typeof(model->'topics') = 'object' AND model->'topics' ? 'phil.rel' AND NOT model->'topics' ? 'theo.rel'`,
+      `UPDATE user_models SET model = jsonb_set(model, '{muteTopics}',
+          (SELECT coalesce(jsonb_agg(CASE WHEN t = 'phil.rel' THEN 'theo.rel' ELSE t END), '[]'::jsonb) FROM jsonb_array_elements_text(model->'muteTopics') t))
+        WHERE jsonb_typeof(model->'muteTopics') = 'array' AND model->'muteTopics' ? 'phil.rel'`,
+      `UPDATE papers SET topics = array_replace(topics, 'phil.rel', 'theo.rel') WHERE 'phil.rel' = ANY(topics)`,
+    ],
   },
 ];
 

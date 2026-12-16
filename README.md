@@ -1,6 +1,6 @@
 # Omnipaper
 
-A reading feed for new research, from the sciences to the humanities. Omnipaper gathers fresh papers from arXiv, bioRxiv, medRxiv, OSF Preprints, Europe PMC and OpenAlex (including history, literature and language, philosophy and religion, and the arts) and shows them one abstract to a screen. It learns what holds your attention from how you read, not only from what you click. Save what you mean to read into named groups, each paper with a note of up to 140 characters, and follow what is gaining attention on the Trending page.
+A reading feed for new research, from the sciences to the humanities. Omnipaper gathers fresh papers from arXiv, bioRxiv, medRxiv, OSF Preprints, Europe PMC and OpenAlex (including history, literature and language, philosophy, theology and religion, and the arts) and shows them one abstract to a screen. It learns what holds your attention from how you read, not only from what you click. Save what you mean to read into named groups, each paper with a note of up to 140 characters, and follow what is gaining attention on the Trending page.
 
 [![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2FYOUR-GITHUB-USER%2Fomnipaper&project-name=omnipaper&repository-name=omnipaper&stores=%5B%7B%22type%22%3A%22integration%22%2C%22integrationSlug%22%3A%22neon%22%2C%22productSlug%22%3A%22neon%22%2C%22protocol%22%3A%22storage%22%7D%5D)
 
@@ -111,7 +111,7 @@ Attention combines Hugging Face daily-paper upvotes, Hacker News points and comm
 | bioRxiv, medRxiv | Recent first versions, paged by date window. |
 | OSF Preprints | PsyArXiv, SocArXiv, EdArXiv. |
 | Europe PMC | Other preprint servers, plus the most-cited recent open-access journal articles. |
-| OpenAlex | Sciences and social sciences: highly cited recent open-access articles, rotating through fields. Humanities (history, archaeology and classics, literature and linguistics, philosophy and religion, art, music, film and museums): the newest articles from core journals, since citations come too slowly to rank new work there. English only, checked against the text as well as the metadata. |
+| OpenAlex | Sciences and social sciences: highly cited recent open-access articles, rotating through fields. Humanities (history, archaeology and classics, literature and linguistics, philosophy, religious studies, art, music, film and museums): the newest articles from core journals, since citations come too slowly to rank new work there. Theology: the newest articles from about fifty established theology, biblical-studies and church-history journals, picked by hand because few theology journals are among those OpenAlex marks as core. English only, checked against the text as well as the metadata. |
 | Hugging Face, Hacker News | Attention signals for papers already in the index, plus new papers from HF daily papers. |
 
 Duplicates across sources are merged by DOI, arXiv id and normalised title. ChemRxiv is not included: its API sits behind a bot challenge that blocks server-side requests.

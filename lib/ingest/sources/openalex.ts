@@ -10,11 +10,13 @@ import { daysAgo, isoDay, timeLeft } from '../types';
  *
  *  - Sciences and social sciences: open-access articles from the last six
  *    weeks, most-cited first.
- *  - Humanities (history, literature and language, philosophy and religion,
+ *  - Humanities (history, literature and language, philosophy, religion,
  *    the arts): citations accrue too slowly to rank new work, so these come
  *    newest first from the journals OpenAlex marks as core.
+ *  - Theology: newest first from a hand-picked list of journals (below).
  */
-type Slot = { id: string; filter: string; sort: string; days: number };
+/** `within`: classify only among this field's topics, with a fallback, whatever OpenAlex says. */
+type Slot = { id: string; filter: string; sort: string; days: number; within?: [field: string, fallback: string] };
 const sci = (field: string): Slot => ({ id: field, filter: `primary_topic.field.id:${field},is_oa:true`, sort: 'cited_by_count:desc', days: 45 });
 const hum = (id: string, subfields: string): Slot => ({
   id,
@@ -22,10 +24,28 @@ const hum = (id: string, subfields: string): Slot => ({
   sort: 'publication_date:desc',
   days: 60,
 });
+// Established theology and biblical-studies journals. Most religion journals
+// OpenAlex marks as core are religious studies, so theology is fetched by journal.
+const THEOLOGY_JOURNALS = 'S52609742|S157763648|S4210203666|S4210173965|S70443789|S185278035|S126848956|S111681200|S82854390|S133090505|S8795719|S117099692|S55827047|S108989316|S124201077|S43703656|S149275985|S23261908|S2329919|S89953194|S53605168|S203378611|S31769938|S128470386|S192930876|S196796222|S101458791|S27349033|S105403553|S202500491|S2764564403|S2764934891|S79873615|S158144832|S35510167|S107642792|S40661788|S124399352|S81350151|S4394735752|S25607300|S181266130|S115193995|S158964946|S4387279378|S93503785|S173718193|S163562665|S103992557|S21974725';
+// Specialist journals in that list, whose papers belong to one topic whatever their wording.
+const JOURNAL_TOPIC: Record<string, string> = {
+  ...Object.fromEntries(
+    ['S111681200', 'S82854390', 'S133090505', 'S8795719', 'S55827047', 'S108989316', 'S4210173965', 'S40661788', 'S124399352', 'S163562665', 'S103992557', 'S21974725'].map((s) => [s, 'theo.bib']),
+  ),
+  ...Object.fromEntries(['S53605168', 'S203378611', 'S31769938'].map((s) => [s, 'theo.hist'])),
+  ...Object.fromEntries(['S2329919', 'S89953194', 'S2764564403', 'S23261908', 'S4387279378', 'S93503785'].map((s) => [s, 'theo.prac'])),
+};
+const theology: Slot = {
+  id: 'theology',
+  filter: `primary_location.source.id:${THEOLOGY_JOURNALS}`,
+  sort: 'publication_date:desc',
+  days: 90,
+  within: ['theo', 'theo.sys'],
+};
 const ROTATION: Slot[] = [
   sci('17'), hum('history', '1202'), sci('27'), sci('13'), hum('literature', '1208|1203'), sci('28'), sci('31'),
   hum('philosophy', '1211|1212'), sci('16'), sci('25'), hum('arts', '1213|1210|1209|1206|3316'), sci('32'), sci('33'),
-  hum('antiquity', '1204|1205|1207'), sci('20'), sci('19'), sci('23'), sci('26'), sci('22'), sci('24'), sci('11'),
+  hum('antiquity', '1204|1205|1207'), theology, sci('20'), sci('19'), sci('23'), sci('26'), sci('22'), sci('24'), sci('11'),
 ];
 
 type Work = {
@@ -36,7 +56,7 @@ type Work = {
   publication_date?: string;
   authorships?: { author?: { display_name?: string } }[];
   abstract_inverted_index?: Record<string, number[]> | null;
-  primary_location?: { landing_page_url?: string | null; pdf_url?: string | null; source?: { display_name?: string | null } | null } | null;
+  primary_location?: { landing_page_url?: string | null; pdf_url?: string | null; source?: { id?: string | null; display_name?: string | null } | null } | null;
   best_oa_location?: { pdf_url?: string | null; landing_page_url?: string | null } | null;
   primary_topic?: { subfield?: { id?: string; display_name?: string }; field?: { id?: string } } | null;
   cited_by_count?: number;
@@ -49,7 +69,7 @@ function rebuildAbstract(inv: Record<string, number[]> | null | undefined): stri
   return words.filter(Boolean).join(' ');
 }
 
-function toPaper(w: Work): RawPaper | null {
+function toPaper(w: Work, slot: Slot): RawPaper | null {
   const title = cleanText(w.title || w.display_name);
   const abstract = cleanText(rebuildAbstract(w.abstract_inverted_index));
   if (!title || abstract.length < 150 || title.split(/\s+/).length < 4) return null;
@@ -64,7 +84,16 @@ function toPaper(w: Work): RawPaper | null {
   const subfieldId = w.primary_topic?.subfield?.id?.split('/').pop() ?? '';
   const broad = OPENALEX_SUBFIELD_FIELD[subfieldId];
   const mapped = broad ? undefined : topicFromOpenAlexSubfield(w.primary_topic?.subfield?.display_name);
-  let topics = broad ? classifyText(title, abstract, [broad[0]], broad[1]) : mapped ? [mapped] : classifyText(title, abstract, field ? [field] : undefined);
+  const journalTopic = JOURNAL_TOPIC[w.primary_location?.source?.id?.split('/').pop() ?? ''];
+  let topics = journalTopic
+    ? [journalTopic]
+    : slot.within
+    ? classifyText(title, abstract, [slot.within[0]], slot.within[1])
+    : broad
+      ? classifyText(title, abstract, broad[0], broad[1])
+      : mapped
+        ? [mapped]
+        : classifyText(title, abstract, field ? [field] : undefined);
   if (!topics.length && field) topics = [DEFAULT_TOPIC[field]];
   const oaId = w.id.split('/').pop()!;
   return {
@@ -109,7 +138,7 @@ export async function runOpenAlex(ctx: JobContext, sink: (p: RawPaper[]) => Prom
     if (key) params.set('api_key', key);
     try {
       const data = await getJson<{ results?: Work[] }>(`https://api.openalex.org/works?${params}`, Math.min(25000, timeLeft(ctx) - 2000));
-      const papers = (data.results ?? []).map(toPaper).filter((p): p is RawPaper => p !== null);
+      const papers = (data.results ?? []).map((w) => toPaper(w, slot)).filter((p): p is RawPaper => p !== null);
       if (papers.length) added += await sink(papers);
     } catch (err) {
       notes.push(`${slot.id}: ${(err as Error).message}`);

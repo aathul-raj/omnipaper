@@ -33,12 +33,13 @@ export const FIELDS: Field[] = [
   { id: 'earth', label: 'Earth & climate', blurb: 'Climate, geoscience, environment, space physics' },
   { id: 'hist', label: 'History & archaeology', blurb: 'Ancient to modern history, classics, history of science' },
   { id: 'lit', label: 'Literature & language', blurb: 'English and world literature, linguistics, writing' },
-  { id: 'phil', label: 'Philosophy & religion', blurb: 'Mind, ethics, political philosophy, theology' },
+  { id: 'phil', label: 'Philosophy', blurb: 'Mind and knowledge, ethics, political philosophy, its history' },
+  { id: 'theo', label: 'Theology & religion', blurb: 'Biblical studies, doctrine, church history, world religions' },
   { id: 'arts', label: 'Arts & music', blurb: 'Art history, music, film and theatre, museums' },
 ];
 
 /** Fields of the humanities (the rest are sciences and social sciences). */
-export const HUMANITIES = new Set(['hist', 'lit', 'phil', 'arts']);
+export const HUMANITIES = new Set(['hist', 'lit', 'phil', 'theo', 'arts']);
 
 export const TOPICS: Topic[] = [
   // Computer science
@@ -164,11 +165,17 @@ export const TOPICS: Topic[] = [
   { id: 'lit.ling', field: 'lit', label: 'Linguistics', oa: ['language and linguistics', 'linguistics and language'], kw: ['syntax', 'semantics', 'phonology', 'morphology', 'pragmatics', 'corpus', 'discourse', 'dialect', 'grammar', 'sociolinguistic', 'lexical'] },
   { id: 'lit.write', field: 'lit', label: 'Writing, rhetoric & language teaching', kw: ['writing', 'rhetoric', 'composition', 'second language', 'efl', 'esl', 'l2', 'learners', 'language learning', 'english language teaching', 'academic writing', 'language proficiency', 'corrective feedback', 'teachers', 'pedagogy', 'literacy'] },
 
-  // Philosophy & religion
+  // Philosophy
   { id: 'phil.mind', field: 'phil', label: 'Mind, knowledge & metaphysics', kw: ['consciousness', 'metaphysics', 'epistemology', 'philosophy of mind', 'knowledge', 'belief', 'free will', 'ontology', 'perception', 'reference'] },
   { id: 'phil.ethics', field: 'phil', label: 'Ethics & political philosophy', kw: ['moral', 'ethics', 'ethical', 'justice', 'normative', 'virtue', 'rights', 'political philosophy', 'obligation', 'liberalism', 'responsibility'] },
   { id: 'phil.hist', field: 'phil', label: 'History of philosophy', kw: ['kant', 'aristotle', 'plato', 'hegel', 'heidegger', 'nietzsche', 'descartes', 'hume', 'phenomenology', 'wittgenstein', 'spinoza', 'aquinas'] },
-  { id: 'phil.rel', field: 'phil', label: 'Religion & theology', oa: ['religious studies'], kw: ['religious', 'religion', 'theology', 'christian', 'islamic', 'buddhist', 'church', 'biblical', 'scripture', 'ritual', 'faith'] },
+
+  // Theology & religion
+  { id: 'theo.bib', field: 'theo', label: 'Biblical studies', kw: ['biblical', 'bible', 'gospel', 'gospels', 'old testament', 'new testament', 'hebrew bible', 'exegesis', 'psalms', 'pauline', 'paul', 'genesis', 'torah', 'septuagint', 'second temple', 'hermeneutics', 'prophets', 'apostle', 'dead sea scrolls', 'jerusalem', 'israelite', 'deuteronomy', 'isaiah', 'synoptic', 'proverbs', 'pentateuch', 'epistle', 'wisdom literature'] },
+  { id: 'theo.sys', field: 'theo', label: 'Systematic & philosophical theology', kw: ['theology', 'theological', 'doctrine', 'trinity', 'christology', 'god', 'divine', 'revelation', 'eschatology', 'ecclesiology', 'theism', 'philosophy of religion', 'soteriology', 'atonement', 'incarnation'] },
+  { id: 'theo.hist', field: 'theo', label: 'Church history & historical theology', kw: ['church history', 'patristic', 'church fathers', 'early christian', 'early church', 'augustine', 'aquinas', 'luther', 'calvin', 'reformed', 'puritan', 'council of', 'medieval theology', 'historical theology', 'missionaries'] },
+  { id: 'theo.prac', field: 'theo', label: 'Practical theology & Christian ethics', kw: ['pastoral', 'ministry', 'liturgy', 'liturgical', 'worship', 'preaching', 'spirituality', 'congregation', 'congregations', 'missiology', 'missionary', 'missionaries', 'chaplaincy', 'christian ethics', 'discipleship', 'practical theology', 'faith communities'] },
+  { id: 'theo.rel', field: 'theo', label: 'Religious studies & world religions', oa: ['religious studies'], kw: ['religious', 'religion', 'islam', 'islamic', 'muslim', 'buddhist', 'buddhism', 'hindu', 'judaism', 'jewish', 'ritual', 'sacred', 'pilgrimage', 'interfaith', 'secularism', 'quran', 'sociology of religion'] },
 
   // Arts & music
   { id: 'arts.visual', field: 'arts', label: 'Art history & visual culture', kw: ['painting', 'art history', 'artist', 'artwork', 'sculpture', 'exhibition', 'photography', 'iconography', 'visual culture', 'architecture'] },
@@ -180,7 +187,7 @@ export const TOPICS: Topic[] = [
 export const DEFAULT_TOPIC: Record<string, string> = {
   cs: 'cs.ai', math: 'math.an', phys: 'phys.app', astro: 'astro.ga', stat: 'stat.me', eess: 'eess.sp',
   bio: 'bio.mol', neuro: 'neuro.sys', med: 'med.clin', chem: 'chem.syn', econ: 'econ.gn', social: 'social.psych', earth: 'earth.env',
-  hist: 'hist.mod', lit: 'lit.world', phil: 'phil.mind', arts: 'arts.visual',
+  hist: 'hist.mod', lit: 'lit.world', phil: 'phil.mind', theo: 'theo.sys', arts: 'arts.visual',
 };
 
 export const TOPIC_BY_ID = new Map(TOPICS.map((t) => [t.id, t]));
@@ -247,13 +254,14 @@ export const OPENALEX_FIELDS: Record<string, string> = {
   '33': 'social', '12': 'hist', '19': 'earth', '23': 'earth', '22': 'eess', '15': 'chem', '18': 'econ', '14': 'econ',
 };
 
-// OpenAlex subfields that name a broad area rather than a topic: the field
-// they belong to and the topic to use when the text doesn't say.
-export const OPENALEX_SUBFIELD_FIELD: Record<string, [field: string, fallback: string]> = {
-  '1202': ['hist', 'hist.mod'], '1204': ['hist', 'hist.anc'], '1205': ['hist', 'hist.anc'], '1207': ['hist', 'hist.sci'],
-  '1208': ['lit', 'lit.world'], '1203': ['lit', 'lit.ling'], '3310': ['lit', 'lit.ling'],
-  '1211': ['phil', 'phil.mind'], '1212': ['phil', 'phil.rel'],
-  '1213': ['arts', 'arts.visual'], '1210': ['arts', 'arts.music'], '1209': ['arts', 'arts.heritage'], '1206': ['arts', 'arts.heritage'], '3316': ['arts', 'arts.perf'],
+// OpenAlex subfields that name a broad area rather than a topic: the fields
+// whose topics the text is matched against, and the topic to use when it
+// doesn't say. Theology is often filed under History or Philosophy.
+export const OPENALEX_SUBFIELD_FIELD: Record<string, [fields: string[], fallback: string]> = {
+  '1202': [['hist', 'theo'], 'hist.mod'], '1204': [['hist'], 'hist.anc'], '1205': [['hist'], 'hist.anc'], '1207': [['hist'], 'hist.sci'],
+  '1208': [['lit'], 'lit.world'], '1203': [['lit'], 'lit.ling'], '3310': [['lit'], 'lit.ling'],
+  '1211': [['phil', 'theo'], 'phil.mind'], '1212': [['theo'], 'theo.rel'],
+  '1213': [['arts'], 'arts.visual'], '1210': [['arts'], 'arts.music'], '1209': [['arts'], 'arts.heritage'], '1206': [['arts'], 'arts.heritage'], '3316': [['arts'], 'arts.perf'],
 };
 
 // ---- Text classifier for sources without categories ----------------------

@@ -204,7 +204,7 @@ export async function runSemantic(ctx: JobContext): Promise<JobResult> {
   // A new kind of paper retrains the space once there are enough of them to learn from.
   const newKind =
     st.version && st.recipe !== RECIPE
-      ? toNum((await queryOne<{ n: number }>(`SELECT count(*)::int AS n FROM papers WHERE split_part(topics[1], '.', 1) IN ('hist', 'lit', 'phil', 'arts')`))?.n) >= 300
+      ? toNum((await queryOne<{ n: number }>(`SELECT count(*)::int AS n FROM papers WHERE split_part(topics[1], '.', 1) IN ('hist', 'lit', 'phil', 'theo', 'arts')`))?.n) >= 300
       : false;
   const needTrain = !st.version || newKind || (grown >= 1.5 && ageDays >= 1) || ageDays >= 21;
 
